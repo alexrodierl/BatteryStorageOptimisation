@@ -11,13 +11,14 @@ The model decides when a battery should charge and discharge against day-ahead p
 - [ ] Forecasting and Monte Carlo
 - [ ] Financial analysis and sensitivity
 
-Full plan: [docs/PLAN.md](docs/PLAN.md)
+Full plan: [docs/PLAN.md](docs/PLAN.md). Code structure: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Run
 ```bash
 pip install -r requirements.txt
 python src/battery_lp.py              # built-in sample day
 python src/battery_lp.py prices.csv   # one price per line
+python -m pytest                      # run the tests
 ```
 
 ![Sample schedule](results/schedule_sample.png)
