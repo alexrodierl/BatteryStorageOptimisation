@@ -5,9 +5,10 @@ Dataset: Market Index Data (MID). Free, no API key.
     https://data.elexon.co.uk/bmrs/api/v1/datasets/MID
 
 Usage from other scripts:
-    from data import fetch_prices, prices_for_day
+    from data import by_day, fetch_prices, prices_for_day
     prices = fetch_prices("2025-01-01", "2026-01-01")     # pandas Series, GBP/MWh
     day = prices_for_day(prices, "2025-06-21")            # one GB calendar day
+    for date, day in by_day(prices): ...                  # every GB calendar day
 
 Design notes
 ------------
@@ -28,6 +29,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from pandas.api.typing import SeriesGroupBy
 
 API_URL = "https://data.elexon.co.uk/bmrs/api/v1/datasets/MID"
 PROVIDER = "APXMIDP"
@@ -159,8 +161,14 @@ def fetch_prices(start: TimeLike, end: TimeLike, cache_path: Path = CACHE_PATH,
 
 
 # ---------------------------------------------------------------------------
-# 4. Picking out one GB day
+# 4. Picking out GB days
 # ---------------------------------------------------------------------------
+def by_day(prices: pd.Series) -> SeriesGroupBy:
+    """Group half-hourly prices by GB calendar day (London time)."""
+    local = prices.tz_convert(GB_TZ)
+    return local.groupby(local.index.date)
+
+
 def prices_for_day(prices: pd.Series, date: TimeLike) -> np.ndarray:
     """
     Prices for one GB calendar day (London time), as a numpy array.

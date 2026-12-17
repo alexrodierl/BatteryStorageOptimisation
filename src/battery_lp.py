@@ -31,6 +31,8 @@ SOC_0 = 0.5 * E_MAX  # start the day half full, and must finish at the same leve
 DT = 1.0             # default period length, hours: 1 for the sample day.
                      # Real GB data uses 0.5 (half-hours); Spain is 0.25 since Oct 2025.
 DT_GB = 0.5
+DEGRADATION_COST = 10.0   # GBP per MWh discharged (grid side): wear on the cells. Assumed, not
+                          # sourced; backtest.py sweeps 0 to 20. Find a published figure (Stage 6).
 
 RESULTS = Path(__file__).resolve().parent.parent / "results"
 
@@ -67,41 +69,74 @@ def load_prices(path: str | Path) -> np.ndarray:
 # ---------------------------------------------------------------------------
 # 3. The linear programme
 # ---------------------------------------------------------------------------
-def optimise(prices: np.ndarray, dt: float = DT) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+def next_soc(soc_prev: float | np.ndarray, c: float | np.ndarray, d: float | np.ndarray,
+             dt: float) -> float | np.ndarray:
+    """
+    Energy balance for one period (MWh):  s_t = s_{t-1} + ETA_C * c_t * dt - d_t * dt / ETA_D.
+
+    optimise() writes the same equation as rows of its constraint matrix; anything that
+    simulates or checks a schedule uses this function, so the rule has one definition.
+    """
+    return soc_prev + ETA_C * c * dt - d * dt / ETA_D
+
+
+def schedule_profit(prices: np.ndarray, c: np.ndarray, d: np.ndarray, dt: float,
+                    deg_cost: float = DEGRADATION_COST) -> float:
+    """Trading revenue minus degradation:  sum_t (p_t * (d_t - c_t) - deg_cost * d_t) * dt."""
+    return float(np.sum((prices * (d - c) - deg_cost * d) * dt))
+
+
+def optimise(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_COST,
+             soc_start: float = SOC_0, soc_end: float | None = SOC_0,
+             ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     """
     Decision variables, stacked into one vector x of length 3T:
         c_t  charging power (MW)      t = 0..T-1
         d_t  discharging power (MW)
         s_t  state of charge at the END of period t (MWh)
 
-    Maximise   sum_t  p_t * (d_t - c_t) * dt          (revenue minus cost)
+    Maximise   sum_t  (p_t * (d_t - c_t) - deg_cost * d_t) * dt    (revenue - cost - wear)
     subject to
-        s_t = s_{t-1} + ETA_C * c_t * dt - d_t * dt / ETA_D     (energy balance)
-        s_{T-1} = SOC_0                                         (no free energy)
-        0 <= c_t, d_t <= P_MAX,   0 <= s_t <= E_MAX             (physical limits)
+        s_t = s_{t-1} + ETA_C * c_t * dt - d_t * dt / ETA_D   with s_{-1} = soc_start
+        s_{T-1} = soc_end            (omitted when soc_end is None: end anywhere)
+        0 <= c_t, d_t <= P_MAX,   0 <= s_t <= E_MAX
+
+    The defaults make one self-contained day: start and finish at SOC_0, so the day
+    cannot sell energy it was given. The backtest passes soc_end=None and carries
+    the final charge into the next day instead.
+
+    Degradation and simultaneous charge/discharge: running c and d together in one
+    period while keeping s unchanged (d = ETA_RT * c) wastes (1 - ETA_RT) * c * dt of
+    energy, which pays when p_t < 0. Reducing c by e and d by ETA_RT * e keeps every
+    s_t the same and changes profit by  e * dt * (p_t * (1 - ETA_RT) + deg_cost * ETA_RT),
+    so whenever  p_t > -deg_cost * ETA_RT / (1 - ETA_RT)  (-90 at 10 GBP/MWh and 90 %)
+    no optimum does both. Below that price it still can: only a binary variable (MILP)
+    rules it out completely.
 
     linprog MINIMISES, so we hand it the negative of the profit.
     """
     T = len(prices)
     C, D, S = 0, T, 2 * T             # where each block starts inside x
 
-    # Objective: minimise  sum p_t*c_t*dt - p_t*d_t*dt   (zero weight on s)
-    cost = np.concatenate([prices * dt, -prices * dt, np.zeros(T)])
+    # Objective: minimise  sum p_t*c_t*dt + (deg_cost - p_t)*d_t*dt   (zero weight on s)
+    cost = np.concatenate([prices * dt, (deg_cost - prices) * dt, np.zeros(T)])
 
-    # Equality constraints  A_eq @ x = b_eq   (T balance rows + 1 terminal row)
-    A_eq = np.zeros((T + 1, 3 * T))
-    b_eq = np.zeros(T + 1)
+    # Equality constraints  A_eq @ x = b_eq   (T balance rows + optional terminal row)
+    n_rows = T + (soc_end is not None)
+    A_eq = np.zeros((n_rows, 3 * T))
+    b_eq = np.zeros(n_rows)
     for t in range(T):
         # s_t - s_{t-1} - ETA_C*dt*c_t + (dt/ETA_D)*d_t = 0
         A_eq[t, S + t] = 1.0
         A_eq[t, C + t] = -ETA_C * dt
         A_eq[t, D + t] = dt / ETA_D
         if t == 0:
-            b_eq[t] = SOC_0            # s_{-1} is the known starting charge
+            b_eq[t] = soc_start        # s_{-1} is the known starting charge
         else:
             A_eq[t, S + t - 1] = -1.0
-    A_eq[T, S + T - 1] = 1.0           # terminal condition
-    b_eq[T] = SOC_0
+    if soc_end is not None:
+        A_eq[T, S + T - 1] = 1.0       # terminal condition
+        b_eq[T] = soc_end
 
     bounds = [(0, P_MAX)] * T + [(0, P_MAX)] * T + [(0, E_MAX)] * T
 
@@ -118,33 +153,44 @@ def optimise(prices: np.ndarray, dt: float = DT) -> tuple[np.ndarray, np.ndarray
 # ---------------------------------------------------------------------------
 # 4. A simple rule to beat
 # ---------------------------------------------------------------------------
-def naive_schedule(prices: np.ndarray, dt: float = DT) -> float:
+def naive_schedule(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_COST,
+                   soc_start: float = SOC_0) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     """
-    Rule-of-thumb baseline: buy in the n cheapest periods, sell in the n dearest.
-    Returns the day's profit.
+    Rule-of-thumb baseline that uses the whole battery. Returns (c, d, s, profit) like optimise().
 
-    Cycle depth is E_CYCLE = min(SOC_0, E_MAX - SOC_0) MWh of stored energy.
-    Filling from empty is impossible from a half-full start: charging first
-    overflows E_MAX, selling first drains below zero, and clipping leaves the
-    day below SOC_0 (energy sold for free). Because stored energy in equals
-    stored energy out and neither exceeds E_CYCLE, every running total stays
-    within +/- E_CYCLE of SOC_0 in any order, so 0 <= s_t <= E_MAX and the day
-    ends at SOC_0, as in the LP.
-
-    n = ceil(E_CYCLE / (ETA_C * P_MAX * dt)) periods, each storing e = E_CYCLE / n.
-    Losses as in the LP: buying e takes e / ETA_C from the grid and selling it
-    delivers e * ETA_D. The i-th cheapest period is paired with the i-th dearest
-    and the pair trades only if it pays, i.e. ETA_RT * p_high > p_low.
+    Mark the n cheapest periods "charge" and the n dearest "discharge", with
+        n = ceil(E_MAX / (ETA_C * P_MAX * dt))     enough periods to fill from empty.
+    Pair the i-th cheapest with the i-th dearest and keep the pair only if storing
+    1 MWh pays after losses and wear: buying it costs p_low / ETA_C, selling returns
+    ETA_D MWh at p_high and wears the cells by deg_cost per MWh discharged, so
+        ETA_D * (p_high - deg_cost) - p_low / ETA_C > 0.
+    Then walk through the day in order at full power, stopping when the battery is
+    full or empty. If the dear periods come first it sells what it holds and refills
+    later; if the cheap ones come first it fills, then sells. The rule does not look
+    ahead, so a charge period that finds the battery full, or a sale that finds it
+    empty, is wasted. The day ends wherever the rule leaves it, and the backtest
+    carries that charge into the next day.
     """
-    e_cycle = min(SOC_0, E_MAX - SOC_0)                        # MWh stored per day
-    n = int(np.ceil(e_cycle / (ETA_C * P_MAX * dt)))
-    if 2 * n > len(prices):
-        raise ValueError(f"naive_schedule needs at least {2 * n} periods, got {len(prices)}")
-    e = e_cycle / n                                            # MWh stored per period
-    order = np.argsort(prices)
-    low, high = prices[order[:n]], prices[order[::-1][:n]]     # cheapest and dearest, paired
-    pair_profit = e * (ETA_D * high - low / ETA_C)
-    return float(np.sum(np.maximum(pair_profit, 0.0)))
+    T = len(prices)
+    n = int(np.ceil(E_MAX / (ETA_C * P_MAX * dt)))
+    if 2 * n > T:
+        raise ValueError(f"naive_schedule needs at least {2 * n} periods, got {T}")
+    order = np.argsort(prices, kind="stable")
+    low, high = order[:n], order[::-1][:n]                     # cheapest and dearest, paired
+    pays = ETA_D * (prices[high] - deg_cost) - prices[low] / ETA_C > 0
+    charge = np.isin(np.arange(T), low[pays])
+    discharge = np.isin(np.arange(T), high[pays])
+
+    c, d, s = np.zeros(T), np.zeros(T), np.zeros(T)
+    soc = soc_start
+    for t in range(T):
+        if charge[t]:
+            c[t] = max(0.0, min(P_MAX, (E_MAX - soc) / (ETA_C * dt)))
+        elif discharge[t]:
+            d[t] = max(0.0, min(P_MAX, soc * ETA_D / dt))
+        soc = next_soc(soc, c[t], d[t], dt)
+        s[t] = soc
+    return c, d, s, schedule_profit(prices, c, d, dt, deg_cost)
 
 
 # ---------------------------------------------------------------------------
@@ -160,12 +206,16 @@ def report(prices: np.ndarray, dt: float, label: str, chart_path: Path) -> float
     print(f"{'t':>3} {'price':>7} {'charge':>7} {'disch':>7} {'SoC':>7}")
     for t in range(len(prices)):
         print(f"{t:>3} {prices[t]:>7.1f} {c[t]:>7.1f} {d[t]:>7.1f} {s[t]:>7.1f}")
-    print(f"Optimal profit for the day: {profit:,.0f}")
+    print(f"Optimal profit for the day: {profit:,.0f}  (after degradation at {DEGRADATION_COST:.0f} per MWh discharged)")
     print(f"Energy bought {c.sum()*dt:.1f} MWh, sold {d.sum()*dt:.1f} MWh")
 
-    naive = naive_schedule(prices, dt)
-    ratio = f"LP captures {profit / naive:.2f}x as much" if naive > 0 else "rule stays idle"
-    print(f"Naive rule profit:          {naive:,.0f}  ({ratio})")
+    # The naive rule ends the day wherever it stops, so compare it with an LP that may too.
+    # Both start empty, as on the backtest's first day, so neither sells energy it was given.
+    _, _, s_naive, naive = naive_schedule(prices, dt, soc_start=0.0)
+    lp_free = optimise(prices, dt, soc_start=0.0, soc_end=None)[3]
+    ratio = f"LP captures {lp_free / naive:.2f}x as much" if naive > 0 else "rule stays idle"
+    print(f"Starting empty, end of day free: LP {lp_free:,.0f}, naive rule {naive:,.0f} "
+          f"(ends at {s_naive[-1]:.0f} MWh); {ratio}")
 
     plot_schedule(prices, c, d, s, dt, f"{label}: profit {profit:,.0f}", chart_path)
     return profit

@@ -24,11 +24,14 @@ def test_state_of_charge_within_capacity(solution):
     assert np.all(s >= -TOL) and np.all(s <= m.E_MAX + TOL)
 
 
+def check_energy_balance(c, d, s, dt, soc_start=m.SOC_0):
+    previous = np.concatenate([[soc_start], s[:-1]])
+    assert np.allclose(s, m.next_soc(previous, c, d, dt), atol=TOL)
+
+
 def test_energy_balance_holds(solution):
     c, d, s, _ = solution
-    previous = np.concatenate([[m.SOC_0], s[:-1]])
-    expected = previous + m.ETA_C * c * m.DT - d * m.DT / m.ETA_D
-    assert np.allclose(s, expected, atol=TOL)
+    check_energy_balance(c, d, s, m.DT)
 
 
 def test_ends_at_starting_charge(solution):
@@ -37,9 +40,11 @@ def test_ends_at_starting_charge(solution):
 
 
 def test_profit_matches_schedule(solution):
+    # Revenue minus degradation, at the default cost per MWh discharged.
     c, d, _, profit = solution
-    prices = m.SAMPLE_PRICES
-    assert profit == pytest.approx(np.sum(prices * (d - c) * m.DT), rel=1e-6)
+    expected = np.sum((m.SAMPLE_PRICES * (d - c) - m.DEGRADATION_COST * d) * m.DT)
+    assert profit == pytest.approx(expected, rel=1e-6)
+    assert profit == pytest.approx(m.schedule_profit(m.SAMPLE_PRICES, c, d, m.DT), rel=1e-6)
 
 
 def test_flat_prices_give_no_profit():
@@ -65,9 +70,7 @@ def test_load_prices_ignores_comments_and_blanks(tmp_path):
 def test_half_hourly_schedule_is_feasible(periods):
     prices = np.resize(np.repeat(m.SAMPLE_PRICES, 2), periods)
     c, d, s, _ = m.optimise(prices, dt=m.DT_GB)
-    previous = np.concatenate([[m.SOC_0], s[:-1]])
-    expected = previous + m.ETA_C * c * m.DT_GB - d * m.DT_GB / m.ETA_D
-    assert np.allclose(s, expected, atol=TOL)
+    check_energy_balance(c, d, s, m.DT_GB)
     assert np.all(s >= -TOL) and np.all(s <= m.E_MAX + TOL)
     assert s[-1] == pytest.approx(m.SOC_0, abs=TOL)
 
@@ -79,41 +82,112 @@ def test_profit_does_not_depend_on_period_length():
     assert half_hourly == pytest.approx(hourly, rel=1e-6)
 
 
+# --- degradation and state of charge between days ----------------------------
+
+def test_degradation_cost_reduces_cycling_and_profit():
+    throughput, profits = [], []
+    for k in [0.0, 5.0, 10.0, 20.0, 50.0]:
+        _, d, _, profit = m.optimise(m.SAMPLE_PRICES, deg_cost=k)
+        throughput.append(d.sum() * m.DT)
+        profits.append(profit)
+    assert np.all(np.diff(throughput) <= TOL)
+    assert np.all(np.diff(profits) < 0)
+
+
+def simultaneous(c, d):
+    return int(np.sum(np.minimum(c, d) > TOL))
+
+
+def test_without_degradation_the_lp_burns_energy_at_negative_prices():
+    # Item 6 of the debt log: once full, charging and discharging together turns
+    # paid-for energy into losses, which earns |p| * (1 - ETA_RT) per MWh charged.
+    c, d, _, _ = m.optimise(np.array([-80.0] * 6 + [50.0] * 18), deg_cost=0.0)
+    assert simultaneous(c, d) > 0
+
+
+def test_degradation_stops_simultaneous_charge_and_discharge_above_threshold():
+    # Threshold -k * ETA_RT / (1 - ETA_RT) = -90 at k = 10, so -80 is not worth burning.
+    c, d, _, _ = m.optimise(np.array([-80.0] * 6 + [50.0] * 18), deg_cost=10.0)
+    assert simultaneous(c, d) == 0
+
+
+def test_degradation_does_not_stop_it_below_threshold():
+    # The linear cost is not a guarantee: at -200 burning still pays (needs a MILP to forbid).
+    c, d, _, _ = m.optimise(np.array([-200.0] * 6 + [50.0] * 18), deg_cost=10.0)
+    assert simultaneous(c, d) > 0
+
+
+@pytest.mark.parametrize("soc_start", [0.0, m.E_MAX])
+def test_starts_from_given_charge_and_may_end_anywhere(soc_start):
+    c, d, s, _ = m.optimise(m.SAMPLE_PRICES, soc_start=soc_start, soc_end=None)
+    check_energy_balance(c, d, s, m.DT, soc_start)
+    assert np.all(s >= -TOL) and np.all(s <= m.E_MAX + TOL)
+
+
+def test_free_end_of_day_sells_what_is_left():
+    # Stored energy has no value after the last period, and the last price (66) beats the wear cost.
+    _, _, s, _ = m.optimise(m.SAMPLE_PRICES, soc_end=None)
+    assert s[-1] == pytest.approx(0.0, abs=TOL)
+
+
 # --- naive_schedule --------------------------------------------------------
 
-def test_naive_matches_hand_calculation_on_sample_day():
-    # 50 MWh cycle over n = 2 hourly periods, 25 MWh stored each.
-    # Pairs (41, 135) and (45, 121): buy e / ETA_C from the grid, sell e * ETA_D.
-    e = 25.0
-    expected = sum(e * (m.ETA_D * hi - lo / m.ETA_C) for lo, hi in [(41, 135), (45, 121)])
-    assert m.naive_schedule(m.SAMPLE_PRICES) == pytest.approx(expected)
+def test_naive_matches_hand_calculation_from_empty():
+    # Hourly sample day, n = ceil(100 / (ETA_C * 50)) = 3 periods each way.
+    # Charge at t12 (48), t13 (41), t14 (45); discharge at t17 (118), t18 (135), t19 (121).
+    # In time order: 50 MW, 50 MW, then the rest to fill (100 / ETA_C - 100);
+    # sell 50 MW at 118, then what remains (100 * ETA_D - 50) at 135; empty by t19.
+    top_up = 100 / m.ETA_C - 100
+    last_sale = 100 * m.ETA_D - 50
+    expected = -(48 * 50 + 41 * 50 + 45 * top_up) + 118 * 50 + 135 * last_sale
+    c, d, s, profit = m.naive_schedule(m.SAMPLE_PRICES, deg_cost=0.0, soc_start=0.0)
+    assert profit == pytest.approx(expected)
+    assert s.max() == pytest.approx(m.E_MAX)          # uses the whole battery
+    assert s[-1] == pytest.approx(0.0, abs=TOL)
+    assert d[19] == 0.0                               # the third sale finds it empty
+
+
+def test_naive_includes_degradation_cost():
+    _, d, _, free = m.naive_schedule(m.SAMPLE_PRICES, deg_cost=0.0)
+    _, _, _, worn = m.naive_schedule(m.SAMPLE_PRICES, deg_cost=10.0)
+    assert worn == pytest.approx(free - 10.0 * d.sum() * m.DT)
+
+
+@pytest.mark.parametrize("prices, dt", [
+    (m.SAMPLE_PRICES, m.DT),
+    (m.SAMPLE_PRICES[::-1].copy(), m.DT),              # dear periods first: sells, then refills
+    (np.repeat(m.SAMPLE_PRICES, 2), m.DT_GB),
+    (np.array([-20.0] * 4 + [30.0] * 4), m.DT),
+])
+@pytest.mark.parametrize("soc_start", [0.0, m.SOC_0, m.E_MAX])
+def test_naive_schedule_is_physically_feasible(prices, dt, soc_start):
+    c, d, s, _ = m.naive_schedule(prices, dt, soc_start=soc_start)
+    assert np.all(c >= 0) and np.all(c <= m.P_MAX + TOL)
+    assert np.all(d >= 0) and np.all(d <= m.P_MAX + TOL)
+    assert np.all(s >= -TOL) and np.all(s <= m.E_MAX + TOL)
+    check_energy_balance(c, d, s, dt, soc_start)
+    assert simultaneous(c, d) == 0
 
 
 def test_naive_stays_idle_on_flat_prices():
-    assert m.naive_schedule(np.full(24, 50.0)) == 0.0
+    c, d, _, profit = m.naive_schedule(np.full(24, 50.0))
+    assert profit == 0.0 and not c.any() and not d.any()
 
 
 def test_naive_stays_idle_below_efficiency_threshold():
-    # 55 * 0.9 = 49.5 < 50: no pair pays.
-    assert m.naive_schedule(np.array([50.0] * 12 + [55.0] * 12)) == 0.0
+    # 55 * 0.9 = 49.5 < 50: no pair pays, even before wear.
+    assert m.naive_schedule(np.array([50.0] * 12 + [55.0] * 12), deg_cost=0.0)[3] == 0.0
+
+
+def test_degradation_cost_can_stop_the_naive_rule():
+    # 60 * 0.9 = 54 > 50 pays without wear; 0.9 * (60 - 10) = 45 < 50 does not.
+    prices = np.array([50.0] * 12 + [60.0] * 12)
+    assert m.naive_schedule(prices, deg_cost=0.0)[3] > 0.0
+    assert m.naive_schedule(prices, deg_cost=10.0)[3] == 0.0
 
 
 def test_naive_profits_from_negative_prices():
-    # Paid 20 per MWh to charge, then sell at 30.
-    prices = np.array([-20.0] * 4 + [30.0] * 4)
-    e = 25.0
-    expected = 2 * e * (m.ETA_D * 30.0 + 20.0 / m.ETA_C)
-    assert m.naive_schedule(prices) == pytest.approx(expected)
-
-
-def test_naive_trades_flat_negative_prices():
-    # Paid 10 to take 1 MWh, pay 10 * ETA_RT to dispose of what comes out: a cycle pays.
-    assert m.naive_schedule(np.full(24, -10.0)) > 0.0
-
-
-def test_naive_ignores_order_of_prices():
-    # The 50 MWh cycle is feasible from a half-full start whether it buys or sells first.
-    assert m.naive_schedule(m.SAMPLE_PRICES[::-1]) == pytest.approx(m.naive_schedule(m.SAMPLE_PRICES))
+    assert m.naive_schedule(np.array([-20.0] * 4 + [30.0] * 4))[3] > 0.0
 
 
 @pytest.mark.parametrize("prices, dt", [
@@ -123,11 +197,15 @@ def test_naive_ignores_order_of_prices():
     (np.array([-20.0, 30.0] * 24), m.DT_GB),
     (np.random.default_rng(0).normal(60, 40, 48), m.DT_GB),
 ])
-def test_naive_never_beats_the_lp(prices, dt):
-    # The naive schedule satisfies the LP's constraints, so it cannot beat the optimum.
-    assert m.naive_schedule(prices, dt) <= m.optimise(prices, dt)[3] + 1e-6
+@pytest.mark.parametrize("soc_start", [0.0, m.SOC_0])
+def test_naive_never_beats_the_lp_from_the_same_start(prices, dt, soc_start):
+    # The naive schedule satisfies the LP's constraints when the end of day is free,
+    # so it cannot beat the optimum.
+    naive = m.naive_schedule(prices, dt, soc_start=soc_start)[3]
+    best = m.optimise(prices, dt, soc_start=soc_start, soc_end=None)[3]
+    assert naive <= best + 1e-6
 
 
 def test_naive_rejects_too_few_periods():
-    with pytest.raises(ValueError, match="at least 4 periods"):
-        m.naive_schedule(np.array([10.0, 20.0, 30.0]))
+    with pytest.raises(ValueError, match="at least 6 periods"):
+        m.naive_schedule(np.array([10.0, 20.0, 30.0, 40.0, 50.0]))
