@@ -12,7 +12,7 @@ The model decides when a battery should charge and discharge against day-ahead p
 - [ ] Forecasting and Monte Carlo
 - [ ] Financial analysis and sensitivity
 
-Full plan: [docs/PLAN.md](docs/PLAN.md)
+Full plan: [docs/PLAN.md](docs/PLAN.md). Code structure: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Run
 ```bash
@@ -22,7 +22,7 @@ python src/battery_lp.py prices.csv          # one price per line
 python src/battery_lp.py --date 2025-06-21   # one real GB day
 python src/battery_lp.py --sample-days       # five chosen 2025 days, charts in results/
 python src/price_summary.py                  # 2025 price statistics
-pytest                                       # tests for the data cleaning
+python -m pytest                             # run the tests
 ```
 
 The first real-data run downloads 2025 from the Elexon Insights API (Market Index Data, no key) and saves it to `data/prices_gb.csv`; later runs read that file.

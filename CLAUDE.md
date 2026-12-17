@@ -1,0 +1,103 @@
+# CLAUDE.md
+
+Standing instructions for anyone (human or Claude) working in this repository.
+
+## Project overview
+
+A Python research project: a linear-programming model that schedules a grid-scale battery against day-ahead electricity prices (GB and Spain), then evaluates whether the battery is a worthwhile investment. The full staged plan is in `docs/PLAN.md`; how the code fits together is in `docs/ARCHITECTURE.md`.
+
+The owner, Alex, writes significant parts of the code to learn. Where a function is marked `TODO (Alex)`, do not implement it unless Alex asks; explain and guide instead.
+
+## Directory structure
+
+```
+CLAUDE.md              these rules
+README.md              what the project does and how to run it
+TECHNICAL_DEBT.md      known issues worth fixing later
+pyproject.toml         pytest configuration
+requirements.txt       runtime and test dependencies
+docs/
+  PLAN.md              research plan, stages and maths
+  ARCHITECTURE.md      modules, data flow, key decisions
+src/                   all model code
+data/                  cleaned price CSVs (cache written by src/data.py)
+tests/                 pytest tests, one test file per module in src/
+results/               charts and outputs referenced from README or docs
+```
+
+Add new folders only when there is code to put in them. Planned additions (extra modules in `src/`) are listed in `docs/ARCHITECTURE.md`.
+
+## Commands
+
+```bash
+pip install -r requirements.txt
+python src/battery_lp.py              # run the model on the built-in sample day
+python src/battery_lp.py prices.csv   # run on a price file (one price per line)
+python src/battery_lp.py --date 2025-06-21   # run on one real GB day
+python src/battery_lp.py --sample-days       # five chosen 2025 days, charts in results/
+python src/price_summary.py           # statistics for a year of GB prices
+python -m pytest                      # run all tests
+```
+
+## Coding conventions
+
+- Python 3.10+, British English in comments and docs.
+- `snake_case` for functions and variables, `UPPER_CASE` for module-level constants.
+- Every physical or financial constant has a name and a unit in a comment (`E_MAX = 100.0  # MWh`). No unexplained numbers in formulas.
+- Use type hints on public functions.
+- Docstrings explain the maths and the non-obvious; do not document the obvious.
+- Imports: standard library, then third-party, then local, each group separated by a blank line.
+- Errors: raise with a clear message (for example, an infeasible LP raises `RuntimeError` with the solver's message). Never fail silently.
+- Do not add a library when the standard library, `numpy`, `scipy`, `pandas` or `matplotlib` already does the job. Justify any new dependency in `docs/ARCHITECTURE.md`.
+
+## Engineering standards (permanent)
+
+**Core principle.** Never trade code quality for short-term speed. Every change must fit the existing architecture and be understandable to an experienced developer who has never seen the project.
+
+**Structure.** Group code by responsibility. Before creating a file, inspect the existing layout and decide where it belongs. Never create two files with overlapping responsibilities, and never add folders or nesting that do not earn their place.
+
+**Single responsibility.** Each module and function has one clear job. Split a file when it handles several unrelated concerns, but do not split for its own sake. No circular imports.
+
+**Consistency.** Follow the conventions above. Change a convention only for a clear reason, and update this file when you do.
+
+**No duplication.** Search for an existing implementation before writing one. There is one authoritative implementation of each model rule (for example, the battery energy balance lives only in the optimiser).
+
+**Code quality.** Readable, modular, typed, free of dead code, unused imports, debugging prints, commented-out old code and hardcoded configuration.
+
+**Before implementing a feature:**
+1. Understand the request.
+2. Read the affected code and `docs/ARCHITECTURE.md`.
+3. Reuse what exists; decide where new code belongs.
+4. Consider the architectural consequences.
+5. Implement using existing conventions.
+6. Add or update tests and run them.
+7. Update documentation.
+
+**Testing.** Test important model logic, edge cases and error handling. For the optimiser, test physical feasibility (state of charge within bounds, power limits, energy balance) as well as profit. Never claim something works without running it.
+
+**Documentation.** Keep `README.md`, `docs/ARCHITECTURE.md` and this file accurate. Out-of-date instructions are a bug.
+
+**Technical debt.** Record issues worth fixing but not urgent in `TECHNICAL_DEBT.md`. Do not do large unrelated refactors inside a feature change.
+
+**Periodic review.** At each stage milestone in `docs/PLAN.md` (or every 5 to 10 significant changes), review the whole repository: oversized files, duplication, module boundaries, unused dependencies, test coverage and documentation accuracy. Propose fixes.
+
+**Large refactors need approval.** Before any substantial restructuring, explain the change, its benefits and its risks, and wait for Alex's agreement.
+
+## Strict rules
+
+1. Never create a file without knowing why it exists and where it belongs.
+2. Never duplicate existing functionality.
+3. Never introduce an architectural pattern without justification.
+4. Never let one module become responsible for the whole application.
+5. Never leave temporary development code behind.
+6. Never silently break existing behaviour; run the tests.
+7. Never leave documentation significantly out of date.
+8. Never refactor at scale without understanding and explaining the consequences.
+9. Never ignore the conventions in this file.
+10. Never prioritise getting something working over keeping the structure sustainable.
+
+## After every task
+
+Check: is the code in the right place, consistent, free of duplication, with clean imports? Do the tests pass? Do docs need updating? Were unnecessary files created?
+
+Then give a short summary: files created, files modified, architectural decisions, tests run, and any technical debt added to `TECHNICAL_DEBT.md`.

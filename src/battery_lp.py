@@ -18,6 +18,8 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import linprog
 
+from data import fetch_prices, prices_for_day
+
 # ---------------------------------------------------------------------------
 # 1. Battery parameters  (a typical GB grid battery: "50 MW / 100 MWh", 2-hour)
 # ---------------------------------------------------------------------------
@@ -56,7 +58,7 @@ SAMPLE_PRICES = np.array([
 ], dtype=float)
 
 
-def load_prices(path):
+def load_prices(path: str | Path) -> np.ndarray:
     """One price per line. Blank lines and lines starting with # are ignored."""
     with open(path) as f:
         return np.array([float(x) for x in f if x.strip() and not x.startswith("#")])
@@ -65,7 +67,7 @@ def load_prices(path):
 # ---------------------------------------------------------------------------
 # 3. The linear programme
 # ---------------------------------------------------------------------------
-def optimise(prices, dt=DT):
+def optimise(prices: np.ndarray, dt: float = DT) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     """
     Decision variables, stacked into one vector x of length 3T:
         c_t  charging power (MW)      t = 0..T-1
@@ -116,7 +118,7 @@ def optimise(prices, dt=DT):
 # ---------------------------------------------------------------------------
 # 4. A simple rule to beat  (YOUR TURN)
 # ---------------------------------------------------------------------------
-def naive_schedule(prices, dt=DT):
+def naive_schedule(prices: np.ndarray, dt: float = DT) -> float:
     """
     TODO (Alex): write a rule-of-thumb strategy that a trader with no optimiser
     might use, and return its profit for the day.
@@ -141,7 +143,7 @@ def naive_schedule(prices, dt=DT):
 # ---------------------------------------------------------------------------
 # 5. Run and report
 # ---------------------------------------------------------------------------
-def report(prices, dt, label, chart_path):
+def report(prices: np.ndarray, dt: float, label: str, chart_path: Path) -> float:
     """Optimise one day, print the schedule and save a chart."""
     c, d, s, profit = optimise(prices, dt)
 
@@ -165,7 +167,8 @@ def report(prices, dt, label, chart_path):
     return profit
 
 
-def plot_schedule(prices, c, d, s, dt, title, path):
+def plot_schedule(prices: np.ndarray, c: np.ndarray, d: np.ndarray, s: np.ndarray,
+                  dt: float, title: str, path: Path) -> None:
     import matplotlib
     matplotlib.use("Agg")                        # write files; no window needed
     import matplotlib.pyplot as plt
@@ -188,15 +191,14 @@ def plot_schedule(prices, c, d, s, dt, title, path):
     print(f"Chart saved to {path}")
 
 
-def gb_day(date):
+def gb_day(date: str) -> np.ndarray:
     """Real GB prices for one date (downloads that year once, then uses the cache)."""
-    from data import fetch_prices, prices_for_day
     year = int(str(date)[:4])
     prices = fetch_prices(f"{year}-01-01", f"{year + 1}-01-01")
     return prices_for_day(prices, date)
 
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("csv", nargs="?", help="file with one price per line (hourly)")
     ap.add_argument("--date", help="optimise one GB day from Elexon data, e.g. 2025-06-21")

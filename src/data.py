@@ -21,16 +21,23 @@ Design notes
   Longer gaps stay NaN, so a broken day is visible instead of being invented.
 """
 
+import json
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 API_URL = "https://data.elexon.co.uk/bmrs/api/v1/datasets/MID"
 PROVIDER = "APXMIDP"
-CHUNK_DAYS = 7          # the API limits how much one request may return
-MAX_GAP_FILL = 4        # fill gaps of up to 2 hours; longer ones stay NaN
+CHUNK_DAYS = 7          # days per request; the API limits how much one request may return
+MAX_GAP_FILL = 4        # half-hours: fill gaps of up to 2 hours; longer ones stay NaN
+TIMEOUT = 60            # seconds per request
 FREQ = "30min"
 GB_TZ = "Europe/London"
+
+TimeLike = str | pd.Timestamp   # anything pd.Timestamp accepts, e.g. "2025-01-01"
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CACHE_PATH = REPO_ROOT / "data" / "prices_gb.csv"
@@ -39,7 +46,7 @@ CACHE_PATH = REPO_ROOT / "data" / "prices_gb.csv"
 # ---------------------------------------------------------------------------
 # 1. Cleaning  (pure function: no network, easy to test)
 # ---------------------------------------------------------------------------
-def clean_prices(raw, start, end):
+def clean_prices(raw: pd.DataFrame, start: TimeLike, end: TimeLike) -> pd.Series:
     """
     Turn raw MID rows into one price per half-hour on a complete UTC grid.
 
@@ -71,7 +78,7 @@ def clean_prices(raw, start, end):
     return s
 
 
-def _fill_short_gaps(s, max_len):
+def _fill_short_gaps(s: pd.Series, max_len: int) -> pd.Series:
     """Linearly interpolate runs of NaN no longer than max_len; leave longer runs."""
     is_nan = s.isna()
     run_id = (is_nan != is_nan.shift()).cumsum()           # label each run
@@ -80,7 +87,7 @@ def _fill_short_gaps(s, max_len):
     return s.where(~is_nan | (run_len > max_len), filled)
 
 
-def _utc(t):
+def _utc(t: TimeLike) -> pd.Timestamp:
     t = pd.Timestamp(t)
     return t.tz_localize("UTC") if t.tz is None else t.tz_convert("UTC")
 
@@ -88,10 +95,8 @@ def _utc(t):
 # ---------------------------------------------------------------------------
 # 2. Downloading
 # ---------------------------------------------------------------------------
-def download_raw(start, end):
+def download_raw(start: TimeLike, end: TimeLike) -> pd.DataFrame:
     """Download raw MID rows for [start, end) in CHUNK_DAYS pieces."""
-    import requests
-
     frames = []
     t = _utc(start)
     end = _utc(end)
@@ -100,9 +105,9 @@ def download_raw(start, end):
         params = {"from": t.strftime("%Y-%m-%dT%H:%MZ"),
                   "to": t_next.strftime("%Y-%m-%dT%H:%MZ"),
                   "format": "json"}
-        r = requests.get(API_URL, params=params, timeout=60)
-        r.raise_for_status()
-        rows = r.json()["data"]
+        url = f"{API_URL}?{urllib.parse.urlencode(params)}"
+        with urllib.request.urlopen(url, timeout=TIMEOUT) as response:   # raises on HTTP errors
+            rows = json.load(response)["data"]
         if rows:
             frames.append(pd.DataFrame(rows))
         print(f"  {t:%Y-%m-%d} .. {t_next:%Y-%m-%d}: {len(rows)} rows")
@@ -115,7 +120,7 @@ def download_raw(start, end):
 # ---------------------------------------------------------------------------
 # 3. Cache
 # ---------------------------------------------------------------------------
-def load_cache(path=CACHE_PATH):
+def load_cache(path: Path = CACHE_PATH) -> pd.Series:
     if not Path(path).exists():
         return pd.Series(dtype=float, name="price",
                          index=pd.DatetimeIndex([], tz="UTC", name="startTime"))
@@ -125,12 +130,13 @@ def load_cache(path=CACHE_PATH):
     return s
 
 
-def save_cache(s, path=CACHE_PATH):
+def save_cache(s: pd.Series, path: Path = CACHE_PATH) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     s.sort_index().to_frame().to_csv(path, float_format="%.2f")
 
 
-def fetch_prices(start, end, cache_path=CACHE_PATH, refresh=False):
+def fetch_prices(start: TimeLike, end: TimeLike, cache_path: Path = CACHE_PATH,
+                 refresh: bool = False) -> pd.Series:
     """
     Half-hourly GB prices (GBP/MWh) for [start, end), UTC index.
 
@@ -155,7 +161,7 @@ def fetch_prices(start, end, cache_path=CACHE_PATH, refresh=False):
 # ---------------------------------------------------------------------------
 # 4. Picking out one GB day
 # ---------------------------------------------------------------------------
-def prices_for_day(prices, date):
+def prices_for_day(prices: pd.Series, date: TimeLike) -> np.ndarray:
     """
     Prices for one GB calendar day (London time), as a numpy array.
 
@@ -170,7 +176,3 @@ def prices_for_day(prices, date):
         raise ValueError(f"{date} has {day.isna().sum()} missing half-hours")
     return day.to_numpy(dtype=float)
 
-
-if __name__ == "__main__":
-    p = fetch_prices("2025-01-01", "2026-01-01")
-    print(p.describe())

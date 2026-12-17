@@ -8,13 +8,13 @@ Run:  python src/price_summary.py            (2025, downloads once, then uses th
 import sys
 
 import pandas as pd
+from pandas.api.typing import SeriesGroupBy
 
+from battery_lp import ETA_RT
 from data import GB_TZ, fetch_prices
 
-ETA_RT = 0.90   # round-trip efficiency, same as battery_lp.py
 
-
-def by_day(prices):
+def by_day(prices: pd.Series) -> SeriesGroupBy:
     """Group half-hourly prices by GB calendar day (London time)."""
     local = prices.tz_convert(GB_TZ)
     return local.groupby(local.index.date)
@@ -23,7 +23,7 @@ def by_day(prices):
 # ---------------------------------------------------------------------------
 # YOUR TURN
 # ---------------------------------------------------------------------------
-def daily_spread(prices):
+def daily_spread(prices: pd.Series) -> pd.Series:
     """
     TODO (Alex): return a pandas Series, one value per day: max price minus min price.
 
@@ -33,7 +33,7 @@ def daily_spread(prices):
     raise NotImplementedError
 
 
-def profitable_days(prices, eta_rt=ETA_RT):
+def profitable_days(prices: pd.Series, eta_rt: float = ETA_RT) -> int:
     """
     TODO (Alex): return how many days have a spread big enough for a battery
     with round-trip efficiency eta_rt to make money from one buy-then-sell cycle.
@@ -57,7 +57,7 @@ def profitable_days(prices, eta_rt=ETA_RT):
 
 
 # ---------------------------------------------------------------------------
-def main():
+def main() -> None:
     year = int(sys.argv[1]) if len(sys.argv) > 1 else 2025
     prices = fetch_prices(f"{year}-01-01", f"{year + 1}-01-01")
 
