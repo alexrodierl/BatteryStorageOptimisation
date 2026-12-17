@@ -1,0 +1,97 @@
+"""Tests for the cleaning steps in src/data.py. No network needed."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from data import MAX_GAP_FILL, clean_prices, fetch_prices, prices_for_day, save_cache
+
+
+def raw_rows(prices, start="2025-01-01T00:00Z", provider="APXMIDP", volume=100.0):
+    """Build raw MID-style rows: one per half-hour, starting at `start`."""
+    times = pd.date_range(start, periods=len(prices), freq="30min")
+    return pd.DataFrame({
+        "startTime": times.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "dataProvider": provider,
+        "price": prices,
+        "volume": volume,
+    })
+
+
+def test_complete_day_passes_through_unchanged():
+    raw = raw_rows(np.arange(48, dtype=float))
+    s = clean_prices(raw, "2025-01-01", "2025-01-02")
+    assert len(s) == 48
+    assert s.index.tz is not None and str(s.index.tz) == "UTC"
+    np.testing.assert_array_equal(s.to_numpy(), np.arange(48))
+
+
+def test_duplicates_are_removed_keeping_last():
+    raw = raw_rows([10.0, 20.0, 30.0, 40.0])
+    dup = raw.iloc[[1]].assign(price=99.0)          # same half-hour, revised price
+    s = clean_prices(pd.concat([raw, dup]), "2025-01-01T00:00", "2025-01-01T02:00")
+    assert len(s) == 4
+    assert s.iloc[1] == 99.0
+
+
+def test_other_provider_and_zero_volume_rows_are_dropped():
+    good = raw_rows([50.0, 60.0, 70.0])
+    n2ex = raw_rows([0.0, 0.0, 0.0], provider="N2EXMIDP", volume=0.0)
+    s = clean_prices(pd.concat([good, n2ex]), "2025-01-01T00:00", "2025-01-01T01:30")
+    np.testing.assert_array_equal(s.to_numpy(), [50.0, 60.0, 70.0])
+
+    zero_vol = raw_rows([50.0, 0.0, 70.0])
+    zero_vol.loc[1, "volume"] = 0.0                 # no trades: price 0 is not real
+    s = clean_prices(zero_vol, "2025-01-01T00:00", "2025-01-01T01:30")
+    assert s.iloc[1] == pytest.approx(60.0)         # treated as a gap, then filled
+
+
+def test_short_gap_is_interpolated():
+    raw = raw_rows([10.0, 20.0, 30.0, 40.0, 50.0]).drop(index=[1, 2])
+    s = clean_prices(raw, "2025-01-01T00:00", "2025-01-01T02:30")
+    np.testing.assert_allclose(s.to_numpy(), [10, 20, 30, 40, 50])
+
+
+def test_long_gap_is_left_missing():
+    n = MAX_GAP_FILL + 1
+    prices = np.arange(n + 2, dtype=float)
+    raw = raw_rows(prices).drop(index=range(1, n + 1))
+    s = clean_prices(raw, "2025-01-01T00:00", pd.Timestamp("2025-01-01") + (n + 2) * pd.Timedelta("30min"))
+    assert s.iloc[1:n + 1].isna().all()
+    assert s.iloc[0] == 0 and s.iloc[-1] == n + 1
+
+
+def test_missing_edges_are_not_extrapolated():
+    raw = raw_rows([10.0, 20.0, 30.0], start="2025-01-01T00:30Z")
+    s = clean_prices(raw, "2025-01-01T00:00", "2025-01-01T02:30")   # slots 00:00..02:00
+    assert len(s) == 5
+    assert np.isnan(s.iloc[0]) and np.isnan(s.iloc[-1])
+
+
+def test_clock_change_days_have_46_and_50_periods():
+    # London clocks go forward on 2025-03-30 and back on 2025-10-26.
+    for date, expected in [("2025-03-30", 46), ("2025-10-26", 50), ("2025-06-21", 48)]:
+        start = pd.Timestamp(date).tz_localize("Europe/London").tz_convert("UTC") - pd.Timedelta("1D")
+        raw = raw_rows(np.ones(48 * 3), start=start)
+        s = clean_prices(raw, start, start + pd.Timedelta("3D"))
+        assert len(prices_for_day(s, date)) == expected
+
+
+def test_prices_for_day_rejects_unfilled_gaps():
+    raw = raw_rows(np.ones(48)).drop(index=range(10, 20))
+    s = clean_prices(raw, "2025-01-01", "2025-01-02")
+    with pytest.raises(ValueError, match="missing"):
+        prices_for_day(s, "2025-01-01")
+
+
+def test_fetch_uses_cache_without_downloading(tmp_path, monkeypatch):
+    path = tmp_path / "prices.csv"
+    s = clean_prices(raw_rows(np.arange(48, dtype=float)), "2025-01-01", "2025-01-02")
+    save_cache(s, path)
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("should have used the cache")
+    monkeypatch.setattr("data.download_raw", no_network)
+
+    out = fetch_prices("2025-01-01", "2025-01-02", cache_path=path)
+    pd.testing.assert_series_equal(out, s, check_freq=False, check_names=False)
