@@ -20,11 +20,12 @@ docs/
   PLAN.md              research plan, stages and maths
   ARCHITECTURE.md      modules, data flow, key decisions
 src/                   all model code
+data/                  cleaned price CSVs (cache written by src/data.py)
 tests/                 pytest tests, one test file per module in src/
 results/               charts and outputs referenced from README or docs
 ```
 
-Add new folders only when there is code to put in them. Planned additions (`data/` for downloaded price CSVs, extra modules in `src/`) are listed in `docs/ARCHITECTURE.md`.
+Add new folders only when there is code to put in them. Planned additions (extra modules in `src/`) are listed in `docs/ARCHITECTURE.md`.
 
 ## Commands
 
@@ -32,6 +33,9 @@ Add new folders only when there is code to put in them. Planned additions (`data
 pip install -r requirements.txt
 python src/battery_lp.py              # run the model on the built-in sample day
 python src/battery_lp.py prices.csv   # run on a price file (one price per line)
+python src/battery_lp.py --date 2025-06-21   # run on one real GB day
+python src/battery_lp.py --sample-days       # five chosen 2025 days, charts in results/
+python src/price_summary.py           # statistics for a year of GB prices
 python -m pytest                      # run all tests
 ```
 
@@ -44,7 +48,7 @@ python -m pytest                      # run all tests
 - Docstrings explain the maths and the non-obvious; do not document the obvious.
 - Imports: standard library, then third-party, then local, each group separated by a blank line.
 - Errors: raise with a clear message (for example, an infeasible LP raises `RuntimeError` with the solver's message). Never fail silently.
-- Do not add a library when `numpy`, `scipy`, `pandas` or `matplotlib` already does the job. Justify any new dependency in `docs/ARCHITECTURE.md`.
+- Do not add a library when the standard library, `numpy`, `scipy`, `pandas` or `matplotlib` already does the job. Justify any new dependency in `docs/ARCHITECTURE.md`.
 
 ## Engineering standards (permanent)
 
