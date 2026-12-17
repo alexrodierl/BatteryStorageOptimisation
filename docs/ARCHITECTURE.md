@@ -8,7 +8,7 @@ Three modules in `src/`:
 |---|---|
 | `data.py` | Download GB Market Index Data from Elexon, clean it, cache it to `data/prices_gb.csv`, and pick out one GB day |
 | `battery_lp.py` | The LP, the baseline, the chart and the command line (parts below) |
-| `price_summary.py` | Descriptive statistics for a year of prices (daily spread and profitable-day count written by Alex) |
+| `price_summary.py` | Descriptive statistics for a year of prices, including the daily spread and the count of days on which one cycle pays (`p_max * ETA_RT > p_min`) |
 
 `battery_lp.py` has these parts:
 
@@ -17,7 +17,7 @@ Three modules in `src/`:
 | Constants (`E_MAX`, `P_MAX`, `ETA_RT`, `SOC_0`, `DT`, `DT_GB`) | Battery and time-step parameters |
 | `load_prices(path)` / `SAMPLE_PRICES` / `gb_day(date)` | Price input: a file, the built-in sample day, or one real GB day via `data.py` |
 | `optimise(prices, dt)` | Builds and solves the linear programme for any number of periods of length `dt` hours |
-| `naive_schedule(prices, dt)` | Rule-based baseline to compare against (to be written by Alex) |
+| `naive_schedule(prices, dt)` | Rule-based baseline: one balanced 50 MWh cycle, buying in the cheapest periods and selling in the dearest |
 | `report()` / `plot_schedule()` | Print the schedule and save a chart to `results/` |
 | `main()` | Command-line entry point: sample day, price file, `--date` or `--sample-days` |
 
@@ -37,6 +37,7 @@ Elexon API ──> data.fetch_prices() ──> data/prices_gb.csv (cache)
 - **Decision vector stacked as `[c, d, s]`, each of length T.** Keeps the constraint matrix easy to index (`C`, `D`, `S` offsets).
 - **Efficiency split equally:** `ETA_C = ETA_D = sqrt(ETA_RT)`. A simplification; real batteries differ slightly.
 - **Terminal condition `s_{T-1} = SOC_0`.** Stops the model "selling" energy it started with for free, so each day is self-contained.
+- **Naive baseline cycles `min(SOC_0, E_MAX - SOC_0)` MWh, not a full battery.** From a half-full start a full cycle breaks `0 <= s_t <= E_MAX` in one order or the other. A balanced cycle of half the capacity is feasible in any order and ends at `SOC_0`, so its profit is comparable with the LP's. Each cheapest/dearest pair trades only if `ETA_RT * p_high > p_low`.
 - **Perfect foresight within a day.** Valid for day-ahead trading, where prices are known before commitment.
 - **Period length `dt` is a parameter of `optimise()`.** The sample day is hourly; GB data is half-hourly. A GB day has 46, 48 or 50 periods because of clock changes, so nothing assumes a fixed `T`.
 - **Price data: Elexon Market Index Data (MID), `APXMIDP` provider only.** True GB day-ahead auction prices are paid data; MID is the standard free substitute. `N2EXMIDP` rows are zero-volume and dropped, as are any zero-volume periods.

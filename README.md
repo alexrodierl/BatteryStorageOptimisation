@@ -6,7 +6,7 @@ The model decides when a battery should charge and discharge against day-ahead p
 
 ## Status
 - [x] Stage 4 starter: LP schedule for one day of sample prices (`src/battery_lp.py`)
-- [ ] Rule-based baseline to compare against
+- [x] Rule-based baseline to compare against (`naive_schedule`, printed beside the LP result)
 - [x] Real GB half-hourly prices from Elexon (`src/data.py`, cached in `data/prices_gb.csv`)
 - [ ] Spanish prices (OMIE)
 - [ ] Forecasting and Monte Carlo
