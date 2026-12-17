@@ -77,3 +77,57 @@ def test_profit_does_not_depend_on_period_length():
     _, _, _, hourly = m.optimise(m.SAMPLE_PRICES, dt=1.0)
     _, _, _, half_hourly = m.optimise(np.repeat(m.SAMPLE_PRICES, 2), dt=0.5)
     assert half_hourly == pytest.approx(hourly, rel=1e-6)
+
+
+# --- naive_schedule --------------------------------------------------------
+
+def test_naive_matches_hand_calculation_on_sample_day():
+    # 50 MWh cycle over n = 2 hourly periods, 25 MWh stored each.
+    # Pairs (41, 135) and (45, 121): buy e / ETA_C from the grid, sell e * ETA_D.
+    e = 25.0
+    expected = sum(e * (m.ETA_D * hi - lo / m.ETA_C) for lo, hi in [(41, 135), (45, 121)])
+    assert m.naive_schedule(m.SAMPLE_PRICES) == pytest.approx(expected)
+
+
+def test_naive_stays_idle_on_flat_prices():
+    assert m.naive_schedule(np.full(24, 50.0)) == 0.0
+
+
+def test_naive_stays_idle_below_efficiency_threshold():
+    # 55 * 0.9 = 49.5 < 50: no pair pays.
+    assert m.naive_schedule(np.array([50.0] * 12 + [55.0] * 12)) == 0.0
+
+
+def test_naive_profits_from_negative_prices():
+    # Paid 20 per MWh to charge, then sell at 30.
+    prices = np.array([-20.0] * 4 + [30.0] * 4)
+    e = 25.0
+    expected = 2 * e * (m.ETA_D * 30.0 + 20.0 / m.ETA_C)
+    assert m.naive_schedule(prices) == pytest.approx(expected)
+
+
+def test_naive_trades_flat_negative_prices():
+    # Paid 10 to take 1 MWh, pay 10 * ETA_RT to dispose of what comes out: a cycle pays.
+    assert m.naive_schedule(np.full(24, -10.0)) > 0.0
+
+
+def test_naive_ignores_order_of_prices():
+    # The 50 MWh cycle is feasible from a half-full start whether it buys or sells first.
+    assert m.naive_schedule(m.SAMPLE_PRICES[::-1]) == pytest.approx(m.naive_schedule(m.SAMPLE_PRICES))
+
+
+@pytest.mark.parametrize("prices, dt", [
+    (m.SAMPLE_PRICES, m.DT),
+    (np.repeat(m.SAMPLE_PRICES, 2), m.DT_GB),
+    (np.full(24, -10.0), m.DT),
+    (np.array([-20.0, 30.0] * 24), m.DT_GB),
+    (np.random.default_rng(0).normal(60, 40, 48), m.DT_GB),
+])
+def test_naive_never_beats_the_lp(prices, dt):
+    # The naive schedule satisfies the LP's constraints, so it cannot beat the optimum.
+    assert m.naive_schedule(prices, dt) <= m.optimise(prices, dt)[3] + 1e-6
+
+
+def test_naive_rejects_too_few_periods():
+    with pytest.raises(ValueError, match="at least 4 periods"):
+        m.naive_schedule(np.array([10.0, 20.0, 30.0]))

@@ -116,28 +116,35 @@ def optimise(prices: np.ndarray, dt: float = DT) -> tuple[np.ndarray, np.ndarray
 
 
 # ---------------------------------------------------------------------------
-# 4. A simple rule to beat  (YOUR TURN)
+# 4. A simple rule to beat
 # ---------------------------------------------------------------------------
 def naive_schedule(prices: np.ndarray, dt: float = DT) -> float:
     """
-    TODO (Alex): write a rule-of-thumb strategy that a trader with no optimiser
-    might use, and return its profit for the day.
+    Rule-of-thumb baseline: buy in the n cheapest periods, sell in the n dearest.
+    Returns the day's profit.
 
-    Suggested rule: charge at full power in the k cheapest periods and
-    discharge at full power in the k most expensive periods, where k is the
-    number of periods needed to fill the battery from empty.
+    Cycle depth is E_CYCLE = min(SOC_0, E_MAX - SOC_0) MWh of stored energy.
+    Filling from empty is impossible from a half-full start: charging first
+    overflows E_MAX, selling first drains below zero, and clipping leaves the
+    day below SOC_0 (energy sold for free). Because stored energy in equals
+    stored energy out and neither exceeds E_CYCLE, every running total stays
+    within +/- E_CYCLE of SOC_0 in any order, so 0 <= s_t <= E_MAX and the day
+    ends at SOC_0, as in the LP.
 
-    Things you must decide (and justify in your write-up):
-      - How do you pick k?  (Hint: E_MAX, P_MAX, dt and ETA_C are all involved.
-        With half-hourly data k doubles, so use dt, not the constant DT.)
-      - What if a cheap period comes AFTER an expensive one? Does the rule still
-        respect 0 <= s_t <= E_MAX? If not, how do you handle it?
-      - Do you count losses the same way the LP does?
-
-    Return: profit in currency units (float).
-    About 8-12 lines. np.argsort(prices) gives the indices from cheapest to dearest.
+    n = ceil(E_CYCLE / (ETA_C * P_MAX * dt)) periods, each storing e = E_CYCLE / n.
+    Losses as in the LP: buying e takes e / ETA_C from the grid and selling it
+    delivers e * ETA_D. The i-th cheapest period is paired with the i-th dearest
+    and the pair trades only if it pays, i.e. ETA_RT * p_high > p_low.
     """
-    raise NotImplementedError
+    e_cycle = min(SOC_0, E_MAX - SOC_0)                        # MWh stored per day
+    n = int(np.ceil(e_cycle / (ETA_C * P_MAX * dt)))
+    if 2 * n > len(prices):
+        raise ValueError(f"naive_schedule needs at least {2 * n} periods, got {len(prices)}")
+    e = e_cycle / n                                            # MWh stored per period
+    order = np.argsort(prices)
+    low, high = prices[order[:n]], prices[order[::-1][:n]]     # cheapest and dearest, paired
+    pair_profit = e * (ETA_D * high - low / ETA_C)
+    return float(np.sum(np.maximum(pair_profit, 0.0)))
 
 
 # ---------------------------------------------------------------------------
@@ -156,12 +163,9 @@ def report(prices: np.ndarray, dt: float, label: str, chart_path: Path) -> float
     print(f"Optimal profit for the day: {profit:,.0f}")
     print(f"Energy bought {c.sum()*dt:.1f} MWh, sold {d.sum()*dt:.1f} MWh")
 
-    try:
-        naive = naive_schedule(prices, dt)
-        print(f"Naive rule profit:          {naive:,.0f}  "
-              f"(LP captures {profit / naive:.2f}x as much)")
-    except NotImplementedError:
-        print("Naive rule: not written yet (see naive_schedule).")
+    naive = naive_schedule(prices, dt)
+    ratio = f"LP captures {profit / naive:.2f}x as much" if naive > 0 else "rule stays idle"
+    print(f"Naive rule profit:          {naive:,.0f}  ({ratio})")
 
     plot_schedule(prices, c, d, s, dt, f"{label}: profit {profit:,.0f}", chart_path)
     return profit
