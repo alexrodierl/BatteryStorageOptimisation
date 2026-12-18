@@ -13,8 +13,9 @@ The model decides when a battery should charge and discharge against day-ahead p
 - [x] Value of charge left at midnight tested (`stored_energy_value`, `end_of_day_comparison`)
 - [x] Price forecasts and the value of perfect information (`src/forecast.py`, `src/uncertainty.py`)
 - [x] Monte Carlo distribution of annual profit (`src/uncertainty.py`)
+- [x] Investment case: NPV, IRR, payback, LCOS and P(NPV > 0) (`src/finance.py`, `config/assumptions.toml`)
 - [ ] Spanish prices (OMIE)
-- [ ] Financial analysis and sensitivity
+- [ ] Sensitivity analysis
 
 Full plan: [docs/PLAN.md](docs/PLAN.md). Code structure: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -28,6 +29,7 @@ python src/battery_lp.py --sample-days       # five chosen 2025 days, charts in 
 python src/backtest.py                       # every 2025 day, LP against the baseline
 python src/forecast.py                       # fit forecasts on 2024, MAE on 2025
 python src/uncertainty.py                    # forecast-then-optimise and Monte Carlo, 2025
+python src/finance.py                        # NPV, IRR, payback, LCOS, P(NPV > 0)
 python src/price_summary.py                  # 2025 price statistics
 python -m pytest                             # run the tests
 ```
@@ -107,3 +109,22 @@ The actual year sits above the mean because the real errors favoured the schedul
 
 ![Forecasts against actual prices](results/forecast_2025_week.png)
 ![Monte Carlo histogram](results/uncertainty_2025_histogram.png)
+
+## Results: investment case (GB 2025 revenue)
+
+Assumptions are in [config/assumptions.toml](config/assumptions.toml), each with its unit, source and a status of sourced, derived or **guess**. Base case: capex 140 GBP/kWh plus 120 GBP/kW (20.0m GBP for 50 MW / 100 MWh, 400 GBP/kW), fixed O&M 1.5 % of capex a year, capacity fade 2 % a year restored in year 8 at 60 % of today's cell price, 15-year life, 8 % real discount rate.
+
+Revenue is the 2025 net trading revenue (sales minus purchases) of the LP planned on the regression forecast. The LP's 10 GBP/MWh wear charge is left out here, because the finance model counts wear directly as capacity fade and augmentation.
+
+| Revenue from | Net revenue a year | NPV | IRR | Payback | LCOS (GBP/MWh) | Average sale price |
+|---|---:|---:|---:|---:|---:|---:|
+| LP on regression forecast | 1,579,017 | -10,396,004 | -2.3 % | never | 130.4 | 102.6 |
+| LP with perfect foresight (bound) | 2,369,244 | -4,005,027 | 4.5 % | 10.8 years | 118.5 | 108.9 |
+
+LCOS is the price every MWh discharged would have to fetch to repay capex, running costs and the energy bought, in present-value terms. It is above the average sale price in both cases, so the investment does not pay.
+
+**Probability that NPV > 0: 0 %.** Each of 10,000 revenue paths draws its yearly revenue from the 1,000 Stage 5 simulated years: either independently each year (NPV P5 to P95: -11.19m to -10.50m) or one draw kept for the whole life (-12.01m to -9.54m). No path comes close to zero.
+
+This answers a narrow question: **day-ahead arbitrage alone does not justify a GB battery at 2025 prices.** GB batteries also earn from the Balancing Mechanism and frequency services. Cornwall Insight puts total 2-hour revenues at about 96 GBP/kW in 2025 ([energy-storage.news](https://www.energy-storage.news/uk-battery-storage-revenues-forecast-to-rebound-after-challenging-period-cornwall-insight-says)); the arbitrage here is 32 GBP/kW.
+
+![NPV distribution](results/npv_2025_histogram.png)

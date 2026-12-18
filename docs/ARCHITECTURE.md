@@ -1,8 +1,8 @@
 # Architecture
 
-## Current state (Stage 5: forecasting and uncertainty)
+## Current state (Stage 6: investment case)
 
-Six modules in `src/`:
+Seven modules in `src/`, and investment assumptions in `config/assumptions.toml`:
 
 | Module | Responsibility |
 |---|---|
@@ -10,6 +10,7 @@ Six modules in `src/`:
 | `battery_lp.py` | The LP, the baseline, the single-day chart and the command line (parts below) |
 | `backtest.py` | Run a strategy day by day over a year, carrying state of charge (`schedule_year`), settle it at the real prices (`daily_summary`), compare the LP with the baseline (`run_backtest`) and value charge left at midnight (`next_day_value`, `end_of_day_comparison`); write `results/backtest_<year>.csv`, the monthly chart and the degradation sweep |
 | `forecast.py` | Forecast half-hourly prices from information known at the time: naive (same time last week) and an OLS regression (`PriceRegression`) for a given horizon in days; MAE and RMSE; select GB days (`between`, `year`) |
+| `finance.py` | Load investment assumptions from `config/assumptions.toml`, build cash flows (capex, fixed O&M, capacity fade, augmentation), and compute NPV, IRR, payback, LCOS and the NPV distribution over Monte Carlo revenue paths |
 | `uncertainty.py` | Forecast-then-optimise against perfect foresight (value of perfect information) and the block-bootstrap Monte Carlo of annual profit, with its histogram |
 | `price_summary.py` | Descriptive statistics for a year of prices, including the daily spread and the count of days on which one cycle pays after wear (`ETA_RT * (p_max - k) > p_min`) |
 
@@ -41,6 +42,9 @@ Elexon API ──> data.fetch_prices() ──> data/prices_gb.csv (cache, 2024 a
                      │         └──> daily_summary() at real prices ──> backtest.py: CSV, two charts
                      │                                             └──> uncertainty.py: value of
                      │                                                  information, Monte Carlo, histogram
+                     │                                                        └──> finance.py (+ config/
+                     │                                                             assumptions.toml): NPV,
+                     │                                                             IRR, LCOS, P(NPV > 0)
                      └──> price_summary.py ──> yearly statistics
 ```
 
@@ -60,6 +64,11 @@ Elexon API ──> data.fetch_prices() ──> data/prices_gb.csv (cache, 2024 a
 - **Forecast-then-optimise is a commitment model.** The LP plans on the forecast and the schedule is paid the real prices. This is the case of committing a physical position before prices clear; a price-taking auction bid would instead earn the perfect-foresight result.
 - **`uncertainty.py` is its own module.** It needs both the forecasts and the backtest; `backtest.py` already imports `forecast.py` (for the midnight value), so putting this evaluation in either would mix responsibilities or create a circular import.
 - **Monte Carlo by block bootstrap of out-of-sample errors, schedule held fixed.** Whole weeks of 2025 forecast errors are resampled, starting at UTC midnight, keeping each error's time of day and multi-day persistence. Because the schedule was fixed before prices were known, a simulated year needs only `schedule_profit()` at the simulated prices, not 365 new LPs. It shows settlement risk around 2025's price level, not the risk of a different price level.
+- **Investment assumptions in a TOML file, not in code.** Each entry carries a value, unit, status (sourced, derived or guess) and source, so a reader can see which numbers are checked. Read with `tomllib` from the standard library (Python 3.11+), so no new dependency.
+- **Wear is counted once.** The LP's `DEGRADATION_COST` is a dispatch penalty; the finance model takes revenue before it and counts wear as capacity fade plus augmentation.
+- **Revenue scales with usable capacity** (fade, then restored by augmentation) instead of re-running the LP with a smaller battery each year. A 2-hour battery's arbitrage is limited by energy, so this is close, and it keeps the finance model independent of the optimiser.
+- **Real terms throughout.** Revenue and costs are in today's GBP and the discount rate is real, so inflation is not modelled.
+- **Two views of revenue risk for P(NPV > 0):** independent draws each year (bad years average out) and one draw repeated for the life (a lasting shift).
 - **Days with missing prices are skipped, not interpolated further.** The battery idles and keeps its charge; the CSV flags the day.
 - **Perfect foresight within a day.** Valid for day-ahead trading, where prices are known before commitment.
 - **Period length `dt` is a parameter of `optimise()`.** The sample day is hourly; GB data is half-hourly. A GB day has 46, 48 or 50 periods because of clock changes, so nothing assumes a fixed `T`.
@@ -78,7 +87,6 @@ As stages in `docs/PLAN.md` are built, split `battery_lp.py` by responsibility r
 | `src/data.py` | Done for Elexon (GB). Add OMIE (Spain) here | 3 |
 | `src/battery.py` | Battery parameters as one dataclass (replacing module constants) | 6 to 7 (debt item 1) |
 | `src/optimiser.py` | The LP and the baseline, split from `battery_lp.py` (degradation is in; multi-day runs are in `backtest.py`) | when Alex agrees (debt item 2) |
-| `src/finance.py` | NPV, IRR, payback | 6 |
 | `src/plotting.py` | Charts, now in `battery_lp.py`, `backtest.py`, `forecast.py` and `uncertainty.py` | with `optimiser.py` |
 | `data/` | Done: cleaned price CSVs | 3 |
 
