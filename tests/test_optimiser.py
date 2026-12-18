@@ -362,6 +362,13 @@ def test_an_empty_battery_cannot_offer_dc_low_at_once():
     assert r_low[0] == pytest.approx(0.0, abs=TOL)
 
 
+def test_a_full_battery_cannot_offer_dc_high_at_once():
+    # Mirror of the empty case: starting full there is no room to absorb a DC High call.
+    *_, r_high, _ = m.optimise_stacked(SAMPLE_PRICES, reserve(0.0, 1000.0), soc_start=B.energy_mwh,
+                                       soc_end=None)
+    assert r_high[0] == pytest.approx(0.0, abs=TOL)
+
+
 def test_headroom_costs_something_when_it_binds():
     relaxed = m.optimise_stacked(SAMPLE_PRICES, reserve(8.0, 6.0, headroom=False))[-1]
     exact = m.optimise_stacked(SAMPLE_PRICES, m.Reserve(np.full(T_SAMPLE, 8.0), np.full(T_SAMPLE, 6.0),
