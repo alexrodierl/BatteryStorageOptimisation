@@ -37,15 +37,26 @@ def test_daily_spread_groups_by_london_day():
     ([-10.0], True),            # flat negative: -10 * 0.9 = -9 > -10
     ([-10.0, -9.5], True),      # all negative, still pays
 ])
-def test_profitable_day_condition(day, profitable):
-    assert profitable_days(days(day)) == int(profitable)
+def test_profitable_day_condition_without_wear(day, profitable):
+    assert profitable_days(days(day), deg_cost=0.0) == int(profitable)
+
+
+@pytest.mark.parametrize("day, profitable", [
+    ([50.0, 60.0], False),      # 0.9 * (60 - 10) = 45 < 50: wear removes the margin
+    ([50.0, 70.0], True),       # 0.9 * (70 - 10) = 54 > 50
+    ([-10.0], False),           # 0.9 * (-10 - 10) = -18 < -10: burning no longer pays
+    ([-20.0, 10.0], True),      # 0.9 * (10 - 10) = 0 > -20
+])
+def test_profitable_day_condition_with_wear(day, profitable):
+    assert profitable_days(days(day), deg_cost=10.0) == int(profitable)
 
 
 def test_profitable_days_counts_only_qualifying_days():
-    assert profitable_days(days([40.0, 100.0], [50.0], [50.0, 55.0], [-5.0, 0.0])) == 2
+    days_ = days([40.0, 100.0], [50.0], [50.0, 55.0], [-5.0, 0.0])
+    assert profitable_days(days_, deg_cost=0.0) == 2
 
 
 def test_profitable_days_depends_on_efficiency():
     prices = days([50.0, 55.0])
-    assert profitable_days(prices, eta_rt=0.90) == 0
-    assert profitable_days(prices, eta_rt=0.95) == 1   # 55 * 0.95 = 52.25 > 50
+    assert profitable_days(prices, eta_rt=0.90, deg_cost=0.0) == 0
+    assert profitable_days(prices, eta_rt=0.95, deg_cost=0.0) == 1   # 55 * 0.95 = 52.25 > 50
