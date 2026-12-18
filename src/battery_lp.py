@@ -222,7 +222,8 @@ class Reserve:
           4-hour EFA blocks, so the reserved power is constant within a block.
     duration_h: hours the battery must be able to sustain its full reserved power.
     headroom: False leaves out the state-of-charge headroom rows. The LP is then a
-          relaxation (reserve competes for power only), so its profit is an upper bound.
+          relaxation (reserve competes for power only) whose profit is an upper bound;
+          comparing the two shows what the headroom costs.
     """
     low: np.ndarray
     high: np.ndarray
@@ -255,9 +256,9 @@ def optimise_stacked(prices: np.ndarray, reserve: Reserve, dt: float = DT,
         d_t + r_low_t  <= P      power: a full DC Low call adds r_low_t to the discharge
         c_t + r_high_t <= P      power: a full DC High call adds r_high_t to the charge
         r_t = r_{t-1}            when t and t-1 are in the same contract block
-        state-of-charge headroom (reserve_headroom(), TODO (Alex)): the battery must hold
-        enough energy to deliver r_low_t, and enough empty room to absorb r_high_t, for
-        duration_h hours, at every moment of period t.
+        state-of-charge headroom (reserve_headroom()): the battery must hold enough energy
+        to deliver r_low_t, and enough empty room to absorb r_high_t, for duration_h
+        hours, at every moment of period t.
 
     Availability is paid for being ready; the energy actually delivered when frequency
     moves is small and is not modelled (TECHNICAL_DEBT.md). soc_start, soc_end and
@@ -301,25 +302,48 @@ def block_rows(blocks: np.ndarray) -> np.ndarray:
 def reserve_headroom(T: int, soc_start: float, duration_h: float,
                      battery: Battery = DEFAULT_BATTERY) -> tuple[np.ndarray, np.ndarray]:
     """
-    TODO (Alex): the state-of-charge headroom for reserved power. Return (A, b) with
-    A @ x <= b, where x = [c, d, s, r_low, r_high] has 5T entries; s_t starts at index
-    2T + t, r_low_t at 3T + t and r_high_t at 4T + t.
+    State-of-charge headroom for reserved power: A @ x <= b, x = [c, d, s, r_low, r_high].
 
-    The maths (docs/REPORT.md section 3.7 and the Stage 9 pull request explain it):
       * Delivering r_low_t for duration_h hours takes  r_low_t * duration_h / eta_d  MWh
-        out of the store, so that much must be IN the store.
+        out of the store, so that much must be in it:  (tau / eta_d) r_low_t <= s.
       * Absorbing r_high_t for duration_h hours puts  eta_c * r_high_t * duration_h  MWh
-        into the store, so that much ROOM must be free below energy_mwh.
-      * Both must hold at every moment of period t. Within a period the charge moves in a
-        straight line from s_{t-1} to s_t, so it is enough to check both ends.
-      * s_{-1} is soc_start, a number, not a variable: for t = 0 that term moves to b.
+        in, so that much room must be free:  s + eta_c tau r_high_t <= E.
+      * Both must hold at every moment of period t. The charge moves in a straight line
+        from s_{t-1} to s_t, so checking both ends covers the period: s is s_{t-1} and s_t.
+      * s_{-1} = soc_start is a number, so for t = 0 that term moves to b.
 
-    Hint: four rows per period (4T rows). Write each condition with every variable on
-    the left and constants on the right, e.g.  (duration_h / eta_d) r_low_t - s_t <= 0.
-    battery.eta_c, battery.eta_d and battery.energy_mwh give the constants. The tests in
-    tests/test_battery_lp.py marked xfail check your rows; remove the marks once they pass.
+    Four rows per period, in blocks of T: DC Low against s_{t-1}, DC Low against s_t,
+    DC High against s_{t-1}, DC High against s_t.
     """
-    raise NotImplementedError("reserve_headroom is a TODO (Alex): see its docstring")
+    S, RL, RH = 2 * T, 3 * T, 4 * T
+    need_low = duration_h / battery.eta_d          # MWh drawn per MW of DC Low reserved
+    need_high = battery.eta_c * duration_h         # MWh absorbed per MW of DC High reserved
+    e_max = battery.energy_mwh
+    A = np.zeros((4 * T, 5 * T))
+    b = np.zeros(4 * T)
+    for t in range(T):
+        low_before, low_after, high_before, high_after = t, T + t, 2 * T + t, 3 * T + t
+        # (tau / eta_d) r_low_t - s_{t-1} <= 0       (t = 0:  ... <= soc_start)
+        A[low_before, RL + t] = need_low
+        if t == 0:
+            b[low_before] = soc_start
+        else:
+            A[low_before, S + t - 1] = -1.0
+        # (tau / eta_d) r_low_t - s_t <= 0
+        A[low_after, RL + t] = need_low
+        A[low_after, S + t] = -1.0
+        # s_{t-1} + eta_c tau r_high_t <= E         (t = 0:  ... <= E - soc_start)
+        A[high_before, RH + t] = need_high
+        if t == 0:
+            b[high_before] = e_max - soc_start
+        else:
+            A[high_before, S + t - 1] = 1.0
+            b[high_before] = e_max
+        # s_t + eta_c tau r_high_t <= E
+        A[high_after, RH + t] = need_high
+        A[high_after, S + t] = 1.0
+        b[high_after] = e_max
+    return A, b
 
 
 # ---------------------------------------------------------------------------

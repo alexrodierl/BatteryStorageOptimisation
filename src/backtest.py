@@ -53,7 +53,7 @@ def schedule_year(prices: pd.Series, strategy: str = "lp", deg_cost: float = DEG
                   plan_prices: pd.Series | None = None,
                   stored_value: pd.Series | None = None,
                   battery: Battery = DEFAULT_BATTERY, tz: str = GB_TZ,
-                  reserve_plan: pd.DataFrame | None = None, headroom: bool = True) -> pd.DataFrame:
+                  reserve_plan: pd.DataFrame | None = None) -> pd.DataFrame:
     """
     Run one strategy day by day over every local day (time zone `tz`) in `prices`,
     carrying charge.
@@ -67,8 +67,7 @@ def schedule_year(prices: pd.Series, strategy: str = "lp", deg_cost: float = DEG
     reserve_plan stacks frequency response on the LP: the availability prices it plans
     on (columns "low" and "high" in GBP per MW per hour, "block" the contract block),
     on the same UTC grid as `prices`. optimise_stacked() then plans each day; a missing
-    reserve price plans as 0 (no reserve offered). headroom=False drops the
-    state-of-charge headroom rows (an upper bound; see Reserve).
+    reserve price plans as 0 (no reserve offered).
 
     A day is idle (no trades, charge kept) if its real prices or its plan are
     incomplete. Returns one row per period, UTC index, with columns
@@ -92,7 +91,7 @@ def schedule_year(prices: pd.Series, strategy: str = "lp", deg_cost: float = DEG
             value = 0.0 if stored_value is None else float(stored_value.get(date, 0.0))
             offer = reserve_plan.reindex(day.index.tz_convert("UTC"))
             reserve = Reserve(offer["low"].fillna(0.0).to_numpy(), offer["high"].fillna(0.0).to_numpy(),
-                              offer["block"].to_numpy(), headroom=headroom)
+                              offer["block"].to_numpy())
             c, d, s, r_low, r_high, _ = optimise_stacked(plan, reserve, dt, deg_cost, soc_start=soc,
                                                          soc_end=None, terminal_value=value,
                                                          battery=battery)

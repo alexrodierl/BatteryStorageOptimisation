@@ -154,7 +154,7 @@ def flat_reserve(prices: pd.Series, low: float, high: float) -> pd.DataFrame:
 
 def test_stacked_year_reserves_power_and_respects_limits():
     prices = series(DAY_1, DAY_2, DAY_3)
-    schedule = schedule_year(prices, "lp", reserve_plan=flat_reserve(prices, 5.0, 3.0), headroom=False)
+    schedule = schedule_year(prices, "lp", reserve_plan=flat_reserve(prices, 5.0, 3.0))
     b = m.DEFAULT_BATTERY
     assert (schedule["reserve_low_mw"] > 0).any() and (schedule["reserve_high_mw"] > 0).any()
     assert (schedule["discharge_mw"] + schedule["reserve_low_mw"] <= b.power_mw + TOL).all()
@@ -165,7 +165,7 @@ def test_stacked_year_reserves_power_and_respects_limits():
 def test_free_reserve_gives_the_arbitrage_schedule():
     prices = series(DAY_1, DAY_2, DAY_3)
     plain = daily_summary(prices, schedule_year(prices, "lp"))["profit"].sum()
-    stacked = schedule_year(prices, "lp", reserve_plan=flat_reserve(prices, 0.0, 0.0), headroom=False)
+    stacked = schedule_year(prices, "lp", reserve_plan=flat_reserve(prices, 0.0, 0.0))
     assert daily_summary(prices, stacked)["profit"].sum() == pytest.approx(plain, rel=1e-6)
     assert (schedule_year(prices, "lp")[["reserve_low_mw", "reserve_high_mw"]] == 0).all().all()
 

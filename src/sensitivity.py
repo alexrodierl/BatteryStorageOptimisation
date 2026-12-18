@@ -55,14 +55,12 @@ class Scenario:
 
     reserve_factor scales TEST_YEAR's Dynamic Containment prices: 0 is arbitrage only
     (the Stage 5 to 7 case), 1 stacks DC at 2025 prices, 0.5 at half of them.
-    headroom=False drops the reserve's state-of-charge rows (an upper bound; see Reserve).
     """
     battery: Battery = DEFAULT_BATTERY
     deg_cost: float = DEGRADATION_COST
     volatility: float = 1.0
     strategy: str = "forecast"
     reserve_factor: float = 0.0
-    headroom: bool = True
 
 
 def scale_volatility(prices: pd.Series, factor: float) -> pd.Series:
@@ -115,8 +113,7 @@ def annual_trading(scenario: Scenario, history: pd.Series | None = None) -> Trad
                             high=dc["high"] * scenario.reserve_factor)
         offer = reserve_plan(reserve, scenario.strategy)
     schedule = schedule_year(prices, "lp", scenario.deg_cost, plan_prices=plan,
-                             battery=scenario.battery, reserve_plan=offer,
-                             headroom=scenario.headroom)
+                             battery=scenario.battery, reserve_plan=offer)
     return trading_year(prices, schedule, reserve_prices=reserve)
 
 
