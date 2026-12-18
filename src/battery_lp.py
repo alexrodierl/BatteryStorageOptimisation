@@ -88,6 +88,7 @@ def schedule_profit(prices: np.ndarray, c: np.ndarray, d: np.ndarray, dt: float,
 
 def optimise(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_COST,
              soc_start: float = SOC_0, soc_end: float | None = SOC_0,
+             terminal_value: float = 0.0,
              ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     """
     Decision variables, stacked into one vector x of length 3T:
@@ -95,7 +96,8 @@ def optimise(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_C
         d_t  discharging power (MW)
         s_t  state of charge at the END of period t (MWh)
 
-    Maximise   sum_t  (p_t * (d_t - c_t) - deg_cost * d_t) * dt    (revenue - cost - wear)
+    Maximise   sum_t  (p_t * (d_t - c_t) - deg_cost * d_t) * dt  +  terminal_value * s_{T-1}
+               (revenue - cost - wear, plus what the charge left at the end is worth)
     subject to
         s_t = s_{t-1} + ETA_C * c_t * dt - d_t * dt / ETA_D   with s_{-1} = soc_start
         s_{T-1} = soc_end            (omitted when soc_end is None: end anywhere)
@@ -103,7 +105,10 @@ def optimise(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_C
 
     The defaults make one self-contained day: start and finish at SOC_0, so the day
     cannot sell energy it was given. The backtest passes soc_end=None and carries
-    the final charge into the next day instead.
+    the final charge into the next day instead, with terminal_value (GBP per MWh in
+    store, see stored_energy_value()) so that charge is not treated as worthless.
+    The returned profit is the trading profit alone: terminal_value steers the
+    schedule but is not cash.
 
     Degradation and simultaneous charge/discharge: running c and d together in one
     period while keeping s unchanged (d = ETA_RT * c) wastes (1 - ETA_RT) * c * dt of
@@ -115,11 +120,41 @@ def optimise(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_C
 
     linprog MINIMISES, so we hand it the negative of the profit.
     """
+    res = _solve(prices, dt, deg_cost, soc_start, soc_end, terminal_value)
+    T = len(prices)
+    x = np.round(res.x, 6) + 0.0      # tidy solver noise such as -0.0 or 1e-12
+    c, d, s = x[:T], x[T:2 * T], x[2 * T:]
+    return c, d, s, schedule_profit(prices, c, d, dt, deg_cost)
+
+
+def stored_energy_value(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_COST,
+                        soc: float = SOC_0) -> float:
+    """
+    Marginal value of charge at the start of a day (GBP per MWh in store): dV/ds_{-1},
+    where V(s_{-1}) is the best profit that day can make starting from s_{-1}.
+
+    It is the shadow price (dual value) of the first energy-balance row, whose
+    right-hand side is s_{-1}; linprog reports dCost/db and profit is -cost, so the
+    value is minus that marginal. V is concave and piecewise linear in s_{-1}
+    (each extra MWh is sold in a worse period or spares a worse purchase), so the
+    value depends on `soc`; mid-range is the default.
+
+    Typical size: one MWh in store spares buying ETA_C^-1 MWh in the day's cheapest
+    useful period, so the value is near p_cheap / ETA_C, not the day's mean price.
+    """
+    res = _solve(prices, dt, deg_cost, soc, None, 0.0)
+    return float(-res.eqlin.marginals[0])
+
+
+def _solve(prices: np.ndarray, dt: float, deg_cost: float, soc_start: float,
+           soc_end: float | None, terminal_value: float):
+    """Build and solve the LP described in optimise(); returns scipy's OptimizeResult."""
     T = len(prices)
     C, D, S = 0, T, 2 * T             # where each block starts inside x
 
-    # Objective: minimise  sum p_t*c_t*dt + (deg_cost - p_t)*d_t*dt   (zero weight on s)
+    # Objective: minimise  sum p_t*c_t*dt + (deg_cost - p_t)*d_t*dt - terminal_value*s_{T-1}
     cost = np.concatenate([prices * dt, (deg_cost - prices) * dt, np.zeros(T)])
+    cost[S + T - 1] = -terminal_value
 
     # Equality constraints  A_eq @ x = b_eq   (T balance rows + optional terminal row)
     n_rows = T + (soc_end is not None)
@@ -143,11 +178,7 @@ def optimise(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_C
     res = linprog(cost, A_eq=A_eq, b_eq=b_eq, bounds=bounds, method="highs")
     if not res.success:
         raise RuntimeError(res.message)
-
-    x = np.round(res.x, 6) + 0.0      # tidy solver noise such as -0.0 or 1e-12
-    c, d, s = x[C:D], x[D:S], x[S:]
-    profit = -res.fun
-    return c, d, s, profit
+    return res
 
 
 # ---------------------------------------------------------------------------

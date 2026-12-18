@@ -209,3 +209,39 @@ def test_naive_never_beats_the_lp_from_the_same_start(prices, dt, soc_start):
 def test_naive_rejects_too_few_periods():
     with pytest.raises(ValueError, match="at least 6 periods"):
         m.naive_schedule(np.array([10.0, 20.0, 30.0, 40.0, 50.0]))
+
+
+# --- value of charge left at the end of the day -----------------------------
+
+def test_terminal_value_keeps_charge_and_is_not_counted_as_cash():
+    # Worth more in store than any price in the day: fill up and keep it.
+    c, d, s, profit = m.optimise(m.SAMPLE_PRICES, soc_end=None, terminal_value=500.0)
+    assert s[-1] == pytest.approx(m.E_MAX, abs=TOL)
+    assert profit == pytest.approx(m.schedule_profit(m.SAMPLE_PRICES, c, d, m.DT))
+
+
+def test_zero_terminal_value_matches_the_default():
+    free = m.optimise(m.SAMPLE_PRICES, soc_end=None)
+    zero = m.optimise(m.SAMPLE_PRICES, soc_end=None, terminal_value=0.0)
+    assert zero[3] == pytest.approx(free[3])
+
+
+@pytest.mark.parametrize("soc", [10.0, m.SOC_0, 90.0])
+def test_stored_energy_value_is_the_slope_of_best_profit(soc):
+    # The shadow price equals the finite-difference slope dV/ds of the day's best profit.
+    step = 0.5                                         # MWh
+    best = [m.optimise(m.SAMPLE_PRICES, soc_start=s, soc_end=None)[3] for s in (soc - step, soc + step)]
+    slope = (best[1] - best[0]) / (2 * step)
+    assert m.stored_energy_value(m.SAMPLE_PRICES, soc=soc) == pytest.approx(slope, rel=1e-4)
+
+
+def test_stored_energy_on_a_flat_day_is_worth_its_sale_price():
+    # One MWh in store delivers ETA_D MWh to the grid at p, less wear: ETA_D * (p - k).
+    p = 80.0
+    assert m.stored_energy_value(np.full(48, p), m.DT_GB) == pytest.approx(m.ETA_D * (p - m.DEGRADATION_COST))
+
+
+def test_stored_energy_value_falls_as_the_battery_fills():
+    # V is concave: each extra MWh is sold in a worse period or spares a cheaper purchase.
+    values = [m.stored_energy_value(m.SAMPLE_PRICES, soc=s) for s in (5.0, 50.0, 95.0)]
+    assert values[0] >= values[1] >= values[2]

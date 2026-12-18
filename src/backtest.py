@@ -2,10 +2,12 @@
 Backtest a year: the LP and the naive rule on every GB day, carrying state of charge.
 
 Run:  python src/backtest.py          (2025)
-      python src/backtest.py 2024     (any year with prices in the cache or on Elexon)
+      python src/backtest.py 2024     (any year; the year before is also needed, to fit
+                                       the forecast that values charge left at midnight)
 
 Writes results/backtest_<year>.csv (daily results at DEGRADATION_COST) and two charts:
-monthly profit, and annual profit against the degradation cost.
+monthly profit, and annual profit against the degradation cost. Also prints annual
+LP profit under three values of charge left at midnight (end_of_day_comparison()).
 
 Design notes
 ------------
@@ -18,6 +20,14 @@ Design notes
   year. Charge left at the end of the year is not valued (at most E_MAX MWh).
 * A day with missing prices is skipped: the battery idles, its charge is carried
   unchanged, and the day is flagged in the CSV and the printed summary.
+* Charge left at midnight can be given a value (GBP per MWh in store) so the LP
+  does not dump it before midnight. The value must be known when the day is
+  planned, so it comes from a forecast of the next day, never its real prices:
+  see next_day_value(). Profits are always cash at the real prices. In 2024 and
+  2025 a forecast value lowers annual profit (end_of_day_comparison()), so the
+  main results give charge at midnight no value.
+* The LP can plan on a forecast instead of the real prices (plan_prices) and is
+  then settled at the real prices; uncertainty.py uses this.
 """
 
 import sys
@@ -26,8 +36,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from battery_lp import DEGRADATION_COST, DT_GB, E_MAX, ETA_D, RESULTS, naive_schedule, optimise
+from battery_lp import (DEGRADATION_COST, DT_GB, E_MAX, ETA_D, RESULTS, naive_schedule, optimise,
+                        schedule_profit, stored_energy_value)
 from data import by_day, fetch_prices
+from forecast import PriceRegression, year
 from price_summary import profitable_days
 
 SOC_START = 0.0                            # MWh at 00:00 on 1 January
@@ -35,44 +47,122 @@ DEG_COST_SWEEP = (0.0, 5.0, 10.0, 20.0)    # GBP per MWh discharged
 SIMULTANEOUS_TOL = 1e-3                    # MW: c and d both above this counts as simultaneous
 
 
-def run_backtest(prices: pd.Series, deg_cost: float = DEGRADATION_COST, dt: float = DT_GB,
-                 soc_start: float = SOC_START) -> pd.DataFrame:
+def schedule_year(prices: pd.Series, strategy: str = "lp", deg_cost: float = DEGRADATION_COST,
+                  dt: float = DT_GB, soc_start: float = SOC_START,
+                  plan_prices: pd.Series | None = None,
+                  stored_value: pd.Series | None = None) -> pd.DataFrame:
     """
-    One row per GB calendar day, indexed by date:
+    Run one strategy day by day over every GB day in `prices`, carrying charge.
+
+    strategy "lp":    optimise() on that day's plan_prices (default: the real prices,
+                      i.e. perfect foresight within the day), end of day free, with
+                      charge left at midnight worth stored_value[date] GBP per MWh
+                      (default 0).
+    strategy "naive": naive_schedule() on the real prices.
+
+    A day is idle (no trades, charge kept) if its real prices or its plan are
+    incomplete. Returns one row per period, UTC index, with columns
+    date, charge_mw, discharge_mw, soc_mwh, idle.
+    """
+    if strategy not in ("lp", "naive"):
+        raise ValueError(f"unknown strategy {strategy!r}")
+    plan_days = dict(iter(by_day(plan_prices))) if plan_prices is not None else {}
+    frames = []
+    soc = soc_start
+    for date, day in by_day(prices):
+        p = day.to_numpy(dtype=float)
+        plan = plan_days[date].to_numpy(dtype=float) if plan_prices is not None else p
+        if np.isnan(p).any() or np.isnan(plan).any():
+            c = d = np.zeros(len(p))
+            s = np.full(len(p), soc)
+        elif strategy == "lp":
+            value = 0.0 if stored_value is None else float(stored_value.get(date, 0.0))
+            c, d, s, _ = optimise(plan, dt, deg_cost, soc_start=soc, soc_end=None,
+                                  terminal_value=value)
+        else:
+            c, d, s, _ = naive_schedule(p, dt, deg_cost, soc_start=soc)
+        soc = s[-1]
+        frames.append(pd.DataFrame({"date": date, "charge_mw": c, "discharge_mw": d, "soc_mwh": s,
+                                    "idle": np.isnan(p).any() or np.isnan(plan).any()},
+                                   index=day.index.tz_convert("UTC")))
+    return pd.concat(frames)
+
+
+def daily_summary(prices: pd.Series, schedule: pd.DataFrame, deg_cost: float = DEGRADATION_COST,
+                  dt: float = DT_GB) -> pd.DataFrame:
+    """
+    Settle a schedule at the real prices, one row per GB day:
+        profit (GBP, after degradation), discharged_mwh, soc_end, idle,
+        simultaneous_periods (periods with charge and discharge both above SIMULTANEOUS_TOL)
+    """
+    rows = []
+    for date, day in schedule.groupby("date"):
+        c, d = day["charge_mw"].to_numpy(), day["discharge_mw"].to_numpy()
+        p = prices.reindex(day.index).fillna(0.0).to_numpy()     # idle days trade nothing
+        rows.append({"date": date, "profit": schedule_profit(p, c, d, dt, deg_cost),
+                     "discharged_mwh": float(d.sum() * dt), "soc_end": day["soc_mwh"].iloc[-1],
+                     "idle": bool(day["idle"].iloc[0]),
+                     "simultaneous_periods": int(np.sum(np.minimum(c, d) > SIMULTANEOUS_TOL))})
+    out = pd.DataFrame(rows)
+    out["date"] = pd.to_datetime(out["date"])
+    return out.set_index("date")
+
+
+def run_backtest(prices: pd.Series, deg_cost: float = DEGRADATION_COST, dt: float = DT_GB,
+                 soc_start: float = SOC_START,
+                 stored_value: pd.Series | None = None) -> pd.DataFrame:
+    """
+    The LP (perfect foresight within each day) and the naive rule over every GB day.
+    One row per day, indexed by date:
         periods, missing_periods
         lp_profit, naive_profit                     GBP, after degradation
         lp_discharged_mwh, naive_discharged_mwh     energy sold to the grid
         lp_soc_end, naive_soc_end                   MWh carried into the next day
         lp_simultaneous_periods                     periods with c > 0 and d > 0 at once
+    stored_value (GBP per MWh, by date) values the LP's charge at midnight; None is 0.
     """
-    rows = []
-    soc = {"lp": soc_start, "naive": soc_start}
-    for date, day in by_day(prices):
+    counts = by_day(prices).agg(periods="size", missing_periods=lambda d: int(d.isna().sum()))
+    counts.index = pd.to_datetime(counts.index)
+    out = [counts]
+    for name in ("lp", "naive"):
+        schedule = schedule_year(prices, name, deg_cost, dt, soc_start,
+                                 stored_value=stored_value if name == "lp" else None)
+        daily = daily_summary(prices, schedule, deg_cost, dt)
+        keep = ["profit", "discharged_mwh", "soc_end"] + (["simultaneous_periods"] if name == "lp" else [])
+        out.append(daily[keep].add_prefix(f"{name}_"))
+    result = pd.concat(out, axis=1)
+    result.index.name = "date"
+    return result[[c for c in result.columns if c != "lp_simultaneous_periods"]
+                  + ["lp_simultaneous_periods"]]
+
+
+def next_day_value(next_day_prices: pd.Series, deg_cost: float = DEGRADATION_COST,
+                   dt: float = DT_GB, method: str = "shadow") -> pd.Series:
+    """
+    Value of charge left at midnight on each day D (GBP per MWh in store), from the
+    prices of D+1. Indexed by D; days with incomplete prices are left out (value 0
+    in schedule_year()).
+
+    method "shadow": the marginal value of charge at the start of D+1,
+                     stored_energy_value() at mid-range charge (the LP's dual).
+    method "mean":   ETA_D * (mean price of D+1 - deg_cost): each MWh in store sells
+                     ETA_D MWh at the average price, less wear. Simple, but it ignores
+                     that the next day can also buy cheaply, so it overvalues storage.
+
+    To be usable when D is planned, next_day_prices must be known on D-1: a
+    two-day-ahead forecast. Passing the real prices gives an upper bound, not a
+    strategy.
+    """
+    if method not in ("shadow", "mean"):
+        raise ValueError(f"unknown method {method!r}")
+    values = {}
+    for date, day in by_day(next_day_prices):
         p = day.to_numpy(dtype=float)
-        row = {"date": date, "periods": len(p), "missing_periods": int(np.isnan(p).sum())}
-        if row["missing_periods"]:
-            for name in soc:                       # idle: no trades, charge carried unchanged
-                row |= {f"{name}_profit": 0.0, f"{name}_discharged_mwh": 0.0,
-                        f"{name}_soc_end": soc[name]}
-            row["lp_simultaneous_periods"] = 0
-            rows.append(row)
+        if np.isnan(p).any():
             continue
-
-        schedules = {
-            "lp": optimise(p, dt, deg_cost, soc_start=soc["lp"], soc_end=None),
-            "naive": naive_schedule(p, dt, deg_cost, soc_start=soc["naive"]),
-        }
-        for name, (c, d, s, profit) in schedules.items():
-            soc[name] = s[-1]
-            row |= {f"{name}_profit": profit, f"{name}_discharged_mwh": float(d.sum() * dt),
-                    f"{name}_soc_end": s[-1]}
-        c, d = schedules["lp"][:2]
-        row["lp_simultaneous_periods"] = int(np.sum(np.minimum(c, d) > SIMULTANEOUS_TOL))
-        rows.append(row)
-
-    out = pd.DataFrame(rows)
-    out["date"] = pd.to_datetime(out["date"])
-    return out.set_index("date")
+        values[date - pd.Timedelta(days=1)] = (stored_energy_value(p, dt, deg_cost) if method == "shadow"
+                                               else ETA_D * (p.mean() - deg_cost))
+    return pd.Series(values, name="stored_value", dtype=float)
 
 
 def uplift_pct(lp: float, naive: float) -> float:
@@ -133,20 +223,43 @@ def _save(fig, path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-def main() -> None:
-    year = int(sys.argv[1]) if len(sys.argv) > 1 else 2025
-    prices = fetch_prices(f"{year}-01-01", f"{year + 1}-01-01")
+def end_of_day_comparison(history: pd.Series, y: int) -> pd.DataFrame:
+    """
+    Annual LP profit in year y under four values of charge left at midnight:
+    none, the mean price and the shadow price of a two-day-ahead forecast fitted on
+    year y - 1, and the shadow price from the real next-day prices (an upper bound
+    nobody can trade on).
+    `history` must cover years y - 1 and y.
+    """
+    prices = year(history, y)
+    forecast = PriceRegression.fit(year(history, y - 1), horizon=2).predict(history)
+    rules = {"none (0)": None,
+             "forecast mean price x ETA_D": next_day_value(forecast, method="mean"),
+             "forecast shadow price": next_day_value(forecast),
+             "real next-day shadow price (bound)": next_day_value(prices)}
+    naive = daily_summary(prices, schedule_year(prices, "naive"))["profit"].sum()
+    rows = {}
+    for name, value in rules.items():
+        lp = daily_summary(prices, schedule_year(prices, "lp", stored_value=value))["profit"].sum()
+        rows[name] = {"lp": lp, "naive": naive, "uplift_pct": uplift_pct(lp, naive),
+                      "mean_value": np.nan if value is None else value.mean()}
+    return pd.DataFrame(rows).T
 
+
+def main() -> None:
+    y = int(sys.argv[1]) if len(sys.argv) > 1 else 2025
+    history = fetch_prices(f"{y - 1}-01-01", f"{y + 1}-01-01")
+    prices = year(history, y)
     costs = sorted(set(DEG_COST_SWEEP) | {DEGRADATION_COST})
     runs = {k: run_backtest(prices, k) for k in costs}
     daily = runs[DEGRADATION_COST]
 
-    csv_path = RESULTS / f"backtest_{year}.csv"
+    csv_path = RESULTS / f"backtest_{y}.csv"
     daily.to_csv(csv_path, float_format="%.2f")
     print(f"\nDaily results saved to {csv_path}")
 
     lp, naive = daily["lp_profit"].sum(), daily["naive_profit"].sum()
-    print(f"\nGB {year}, degradation {DEGRADATION_COST:.0f} GBP per MWh discharged")
+    print(f"\nGB {y}, degradation {DEGRADATION_COST:.0f} GBP per MWh discharged")
     print(f"  LP annual profit     {lp:>12,.0f}   "
           f"({equivalent_cycles(daily['lp_discharged_mwh'].sum()):.0f} equivalent full cycles)")
     print(f"  naive annual profit  {naive:>12,.0f}   "
@@ -170,10 +283,17 @@ def main() -> None:
               f"{uplift_pct(t['lp'], t['naive']):>7.1f}% {t['simultaneous']:>8.0f} "
               f"{profitable_days(prices, deg_cost=k):>12} of {by_day(prices).ngroups}")
 
-    plot_monthly(daily, f"GB {year}: monthly profit, degradation {DEGRADATION_COST:.0f} GBP/MWh",
-                 RESULTS / f"backtest_{year}_monthly.png")
-    plot_degradation_sweep(totals, f"GB {year}: annual profit against degradation cost",
-                           RESULTS / f"backtest_{year}_degradation.png")
+    eod = end_of_day_comparison(history, y)
+    print(f"\nValue of charge left at midnight (forecast fitted on {y - 1})")
+    print(f"  {'rule':<36} {'mean value':>10} {'LP':>12} {'uplift':>8}")
+    for name, r in eod.iterrows():
+        mean = "" if np.isnan(r["mean_value"]) else f"{r['mean_value']:.1f}"
+        print(f"  {name:<36} {mean:>10} {r['lp']:>12,.0f} {r['uplift_pct']:>7.1f}%")
+
+    plot_monthly(daily, f"GB {y}: monthly profit, degradation {DEGRADATION_COST:.0f} GBP/MWh",
+                 RESULTS / f"backtest_{y}_monthly.png")
+    plot_degradation_sweep(totals, f"GB {y}: annual profit against degradation cost",
+                           RESULTS / f"backtest_{y}_degradation.png")
 
 
 if __name__ == "__main__":
