@@ -253,8 +253,6 @@ def test_stored_energy_value_falls_as_the_battery_fills():
 T_SAMPLE = len(m.SAMPLE_PRICES)
 BLOCK_PERIODS = 4                          # hourly sample day: 4-hour EFA blocks
 B = m.DEFAULT_BATTERY
-NO_HEADROOM = pytest.mark.xfail(raises=NotImplementedError, strict=True,
-                                reason="reserve_headroom is a TODO (Alex); remove this mark once it passes")
 
 
 def reserve(low: float, high: float, headroom: bool = True, T: int = T_SAMPLE) -> m.Reserve:
@@ -303,13 +301,11 @@ def test_dear_reserve_takes_all_the_power():
     assert np.allclose(c, 0.0) and np.allclose(d, 0.0)
 
 
-@NO_HEADROOM
 def test_headroom_rows_have_the_right_shape():
     A, b = m.reserve_headroom(T_SAMPLE, B.soc_0, m.RESERVE_DURATION_H, B)
     assert A.shape == (4 * T_SAMPLE, 5 * T_SAMPLE) and b.shape == (4 * T_SAMPLE,)
 
 
-@NO_HEADROOM
 @pytest.mark.parametrize("soc_start", [0.0, B.soc_0, B.energy_mwh])
 def test_reserve_always_has_energy_and_room_to_deliver(soc_start):
     # At every moment of every period (both ends of it) the store holds the energy a full
@@ -325,7 +321,6 @@ def test_reserve_always_has_energy_and_room_to_deliver(soc_start):
     check_energy_balance(c, d, s, m.DT, soc_start)
 
 
-@NO_HEADROOM
 def test_an_empty_battery_cannot_offer_dc_low_at_once():
     # Starting empty, the first period has no energy at its start, so no DC Low there,
     # however well it pays: this checks the s_{-1} = soc_start term.
@@ -333,10 +328,16 @@ def test_an_empty_battery_cannot_offer_dc_low_at_once():
     assert r_low[0] == pytest.approx(0.0, abs=TOL)
 
 
-@NO_HEADROOM
 def test_headroom_costs_something_when_it_binds():
     relaxed = m.optimise_stacked(m.SAMPLE_PRICES, reserve(8.0, 6.0, headroom=False))[-1]
     exact = m.optimise_stacked(m.SAMPLE_PRICES, m.Reserve(np.full(T_SAMPLE, 8.0), np.full(T_SAMPLE, 6.0),
                                                           np.arange(T_SAMPLE) // BLOCK_PERIODS,
                                                           duration_h=1.0))[-1]
     assert exact < relaxed - 1.0
+
+
+def test_a_full_battery_cannot_offer_dc_high_at_once():
+    # Mirror of the empty case: starting full there is no room to absorb a DC High call.
+    *_, r_high, _ = m.optimise_stacked(m.SAMPLE_PRICES, reserve(0.0, 1000.0), soc_start=B.energy_mwh,
+                                       soc_end=None)
+    assert r_high[0] == pytest.approx(0.0, abs=TOL)
