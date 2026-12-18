@@ -255,7 +255,7 @@ def optimise_stacked(prices: np.ndarray, reserve: Reserve, dt: float = DT,
         d_t + r_low_t  <= P      power: a full DC Low call adds r_low_t to the discharge
         c_t + r_high_t <= P      power: a full DC High call adds r_high_t to the charge
         r_t = r_{t-1}            when t and t-1 are in the same contract block
-        state-of-charge headroom (reserve_headroom(), TODO (Alex)): the battery must hold
+        state-of-charge headroom (reserve_headroom(), TODO): the battery must hold
         enough energy to deliver r_low_t, and enough empty room to absorb r_high_t, for
         duration_h hours, at every moment of period t.
 
@@ -301,7 +301,7 @@ def block_rows(blocks: np.ndarray) -> np.ndarray:
 def reserve_headroom(T: int, soc_start: float, duration_h: float,
                      battery: Battery = DEFAULT_BATTERY) -> tuple[np.ndarray, np.ndarray]:
     """
-    TODO (Alex): the state-of-charge headroom for reserved power. Return (A, b) with
+    TODO: the state-of-charge headroom for reserved power. Return (A, b) with
     A @ x <= b, where x = [c, d, s, r_low, r_high] has 5T entries; s_t starts at index
     2T + t, r_low_t at 3T + t and r_high_t at 4T + t.
 
@@ -319,7 +319,7 @@ def reserve_headroom(T: int, soc_start: float, duration_h: float,
     battery.eta_c, battery.eta_d and battery.energy_mwh give the constants. The tests in
     tests/test_battery_lp.py marked xfail check your rows; remove the marks once they pass.
     """
-    raise NotImplementedError("reserve_headroom is a TODO (Alex): see its docstring")
+    raise NotImplementedError("reserve_headroom is a TODO: see its docstring")
 
 
 # ---------------------------------------------------------------------------

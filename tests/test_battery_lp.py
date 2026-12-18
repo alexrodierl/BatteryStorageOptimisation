@@ -254,7 +254,7 @@ T_SAMPLE = len(m.SAMPLE_PRICES)
 BLOCK_PERIODS = 4                          # hourly sample day: 4-hour EFA blocks
 B = m.DEFAULT_BATTERY
 NO_HEADROOM = pytest.mark.xfail(raises=NotImplementedError, strict=True,
-                                reason="reserve_headroom is a TODO (Alex); remove this mark once it passes")
+                                reason="reserve_headroom is a TODO; remove this mark once it passes")
 
 
 def reserve(low: float, high: float, headroom: bool = True, T: int = T_SAMPLE) -> m.Reserve:

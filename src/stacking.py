@@ -17,7 +17,7 @@ Reported:
    free, 13 MWh each at 15 minutes and 50 MW).
 2. Sensitivity of NPV to DC prices falling by 25 % and 50 % (the market is saturating).
 
-If the state-of-charge headroom constraint (reserve_headroom(), TODO (Alex)) is not
+If the state-of-charge headroom constraint (reserve_headroom(), TODO) is not
 written yet, the LP runs without it, and the output says so. That relaxation lets
 reserve compete for power only. With perfect foresight its profit is then an upper
 bound on the true stacked profit (a relaxed LP can only do better). With the forecast
@@ -43,7 +43,7 @@ DC_PRICE_FACTORS = (1.0, 0.75, 0.5)       # x 2025 DC clearing prices; 0.75 and 
 
 
 def headroom_available() -> bool:
-    """True once reserve_headroom() (TODO (Alex)) is written."""
+    """True once reserve_headroom() (TODO) is written."""
     try:
         reserve_headroom(1, DEFAULT_BATTERY.soc_0, RESERVE_DURATION_H)
     except NotImplementedError:
@@ -133,7 +133,7 @@ def main() -> None:
     label = "state-of-charge headroom enforced" if headroom else \
         "PROVISIONAL: headroom not enforced, stacked figures are upper bounds"
     if not headroom:
-        print("\n" + "!" * 88 + "\n  reserve_headroom() in battery_lp.py is a TODO (Alex): the LP runs WITHOUT the "
+        print("\n" + "!" * 88 + "\n  reserve_headroom() in battery_lp.py is a TODO: the LP runs WITHOUT the "
               "state-of-\n  charge headroom. Stacked figures are upper bounds (strictly so for perfect "
               "foresight);\n  the DC-only rows are true lower bounds.\n" + "!" * 88)
     a = load_assumptions()

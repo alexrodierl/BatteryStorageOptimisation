@@ -6,7 +6,7 @@ Standing instructions for anyone (human or Claude) working in this repository.
 
 A Python research project: a linear-programming model that schedules a grid-scale battery against day-ahead electricity prices (GB and Spain), then evaluates whether the battery is a worthwhile investment. The full staged plan is in `docs/PLAN.md`; how the code fits together is in `docs/ARCHITECTURE.md`.
 
-The owner, Alex, writes significant parts of the code to learn. Where a function is marked `TODO (Alex)`, do not implement it unless Alex asks; explain and guide instead.
+The owner, Alex, no longer writes code in this repository: implement everything a task asks for in full, and leave no function for the owner to write.
 
 ## Directory structure
 
