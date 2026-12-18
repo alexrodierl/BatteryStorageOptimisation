@@ -65,6 +65,7 @@ Each backtest day ends with its end of day free. Charge left at midnight can be 
 | Value of charge at midnight | Mean value (GBP/MWh) | LP annual profit | Uplift over naive rule |
 |---|---:|---:|---:|
 | None (used in all other results) | | 1,856,510 | 33.8 % |
+| Mean price of a two-day-ahead forecast x ETA_D, less wear | 60.6 | 1,805,735 | 30.1 % |
 | Shadow price of a two-day-ahead forecast | 60.3 | 1,809,251 | 30.4 % |
 | Shadow price of the real next-day prices (bound, not tradable) | 67.9 | 1,878,544 | 35.4 % |
 
@@ -72,12 +73,14 @@ Even knowing the next day exactly adds only 22,000 GBP (1.2 %). The forecast val
 
 ## Results: forecasts and the value of perfect information (GB 2025)
 
-Forecasts are fitted on 2024 and tested on 2025, which they never saw. A schedule for day D uses only prices up to the end of D-1.
+A schedule for day D uses only prices up to the end of D-1. Two tests, both on data the model never saw:
 
-| Forecast of tomorrow's half-hourly prices | MAE (GBP/MWh) |
-|---|---:|
-| Naive: same time last week | 26.39 |
-| Regression on yesterday, last week, yesterday's mean, time of day, day of week | 18.95 |
+| Forecast of tomorrow's half-hourly prices | Fit Jan-Sep 2025, test Oct-Dec 2025: MAE | RMSE | Fit 2024, test all 2025: MAE | RMSE |
+|---|---:|---:|---:|---:|
+| Naive: same time last week | 22.12 | 32.03 | 26.39 | 48.46 |
+| Regression on yesterday, last week, yesterday's mean, time of day, day of week | 16.35 | 22.50 | 18.95 | 35.35 |
+
+(GBP/MWh.) RMSE squares each miss before averaging, so it weighs price spikes more heavily; the regression cuts both by about a quarter. The 2024 fit is the one used below, because a forecast for every day of 2025 cannot come from a model fitted on part of 2025.
 
 The LP then plans each day on a forecast, the schedule is carried out, and it is paid the real prices:
 

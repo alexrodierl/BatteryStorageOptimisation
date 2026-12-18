@@ -1,7 +1,8 @@
 """
 Forecast GB half-hourly prices using only what is known when the forecast is made.
 
-Run:  python src/forecast.py     (fit on 2024, test on 2025, print MAE, save a chart)
+Run:  python src/forecast.py     (MAE and RMSE: fit Jan-Sep 2025 and test Oct-Dec 2025;
+                                  fit 2024 and test all of 2025; save a chart)
 
 Information set
 ---------------
@@ -32,8 +33,9 @@ import pandas as pd
 from battery_lp import RESULTS
 from data import GB_TZ, fetch_prices
 
-TRAIN_YEAR = 2024
+TRAIN_YEAR = 2024          # fit for the operational forecasts used through all of TEST_YEAR
 TEST_YEAR = 2025
+SPLIT_DATE = "2025-10-01"  # within-year check: fit Jan to Sep, test Oct to Dec
 WEEK = 7                  # days: lag of the naive forecast
 SLOTS_PER_DAY = 48        # half-hours in a normal day; local slot = 2 * hour + minute // 30
 WEEKDAYS = 7
@@ -127,10 +129,22 @@ def mae(forecast: pd.Series, actual: pd.Series) -> float:
     return float((forecast[both] - actual[both]).abs().mean())
 
 
+def rmse(forecast: pd.Series, actual: pd.Series) -> float:
+    """Root mean squared error over the timestamps where both are known. Punishes large
+    misses (price spikes) more than MAE does, so RMSE >= MAE always."""
+    both = forecast.notna() & actual.notna()
+    return float(np.sqrt(((forecast[both] - actual[both]) ** 2).mean()))
+
+
+def between(series: pd.Series, start: str, end: str) -> pd.Series:
+    """The part of a UTC-indexed series on GB calendar days in [start, end)."""
+    days = local_dates(series.index)
+    return series[(days >= np.datetime64(start)) & (days < np.datetime64(end))]
+
+
 def year(series: pd.Series, y: int) -> pd.Series:
     """The part of a UTC-indexed series that falls in GB calendar year y."""
-    days = local_dates(series.index)
-    return series[(days >= np.datetime64(f"{y}-01-01")) & (days < np.datetime64(f"{y + 1}-01-01"))]
+    return between(series, f"{y}-01-01", f"{y + 1}-01-01")
 
 
 # ---------------------------------------------------------------------------
@@ -157,19 +171,42 @@ def plot_week(actual: pd.Series, forecasts: dict[str, pd.Series], title: str, pa
     print(f"Chart saved to {path}")
 
 
+def error_table(forecasts: dict[str, pd.Series], actual: pd.Series) -> pd.DataFrame:
+    """MAE and RMSE (GBP/MWh) of each forecast against the actual prices."""
+    return pd.DataFrame({name: {"mae": mae(f, actual), "rmse": rmse(f, actual)}
+                         for name, f in forecasts.items()}).T
+
+
+def print_errors(title: str, table: pd.DataFrame) -> None:
+    print(f"\n{title}")
+    print(f"  {'forecast':<30} {'MAE':>7} {'RMSE':>7}   (GBP/MWh)")
+    for name, r in table.iterrows():
+        print(f"  {name:<30} {r['mae']:>7.2f} {r['rmse']:>7.2f}")
+
+
 def main() -> None:
     prices = fetch_prices(f"{TRAIN_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
+    naive = naive_forecast(prices)
+
+    # 1. Within-year split: fit on January to September, test on October to December.
+    start = f"{TEST_YEAR}-01-01"
+    end = f"{TEST_YEAR + 1}-01-01"
+    split_model = PriceRegression.fit(between(prices, start, SPLIT_DATE), horizon=1)
+    held_out = between(prices, SPLIT_DATE, end)
+    print_errors(f"Fitted on GB {start} to {SPLIT_DATE}, tested on {SPLIT_DATE} to {end}",
+                 error_table({"naive (same time last week)": between(naive, SPLIT_DATE, end),
+                              "regression, day ahead": between(split_model.predict(prices),
+                                                               SPLIT_DATE, end)}, held_out))
+
+    # 2. Operational forecasts for the whole of TEST_YEAR, fitted on the year before.
     model = PriceRegression.fit(year(prices, TRAIN_YEAR), horizon=1)
     two_day = PriceRegression.fit(year(prices, TRAIN_YEAR), horizon=2)
-
     actual = year(prices, TEST_YEAR)
-    forecasts = {"naive (same time last week)": year(naive_forecast(prices), TEST_YEAR),
+    forecasts = {"naive (same time last week)": year(naive, TEST_YEAR),
                  "regression, day ahead": year(model.predict(prices), TEST_YEAR),
                  "regression, two days ahead": year(two_day.predict(prices), TEST_YEAR)}
-    print(f"\nFitted on GB {TRAIN_YEAR}, tested on GB {TEST_YEAR} (never seen in fitting)")
-    print(f"  {'forecast':<30} {'MAE (GBP/MWh)':>14}")
-    for name, f in forecasts.items():
-        print(f"  {name:<30} {mae(f, actual):>14.2f}")
+    print_errors(f"Fitted on GB {TRAIN_YEAR}, tested on all of GB {TEST_YEAR}",
+                 error_table(forecasts, actual))
     named = dict(zip(model.columns, model.coef))
     print(f"  day-ahead coefficients: yesterday {named['lag_h']:.3f}, last week "
           f"{named['lag_week']:.3f}, yesterday's mean {named['mean_day_h']:.3f}")

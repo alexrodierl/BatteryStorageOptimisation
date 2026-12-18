@@ -127,3 +127,20 @@ def test_next_day_value_belongs_to_the_previous_day():
 def test_unknown_strategy_is_refused():
     with pytest.raises(ValueError, match="unknown strategy"):
         schedule_year(series(DAY_3), "clever")
+
+
+def test_mean_price_rule_values_storage_at_the_average_sale():
+    prices = series(DAY_1, DAY_2, DAY_3)
+    values = next_day_value(prices, method="mean")
+    assert values.iloc[1] == pytest.approx(m.ETA_D * (DAY_2.mean() - m.DEGRADATION_COST))
+
+
+def test_mean_price_rule_is_above_the_shadow_price_on_a_shaped_day():
+    # The next day can also buy at its trough, so stored energy is worth less than the mean.
+    prices = series(DAY_3, DAY_3)
+    assert next_day_value(prices, method="mean").iloc[1] > next_day_value(prices).iloc[1]
+
+
+def test_unknown_value_method_is_refused():
+    with pytest.raises(ValueError, match="unknown method"):
+        next_day_value(series(DAY_3), method="median")

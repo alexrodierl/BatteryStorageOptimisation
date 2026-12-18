@@ -137,19 +137,31 @@ def run_backtest(prices: pd.Series, deg_cost: float = DEGRADATION_COST, dt: floa
 
 
 def next_day_value(next_day_prices: pd.Series, deg_cost: float = DEGRADATION_COST,
-                   dt: float = DT_GB) -> pd.Series:
+                   dt: float = DT_GB, method: str = "shadow") -> pd.Series:
     """
-    Value of charge left at midnight on each day D (GBP per MWh in store): the marginal
-    value of charge at the start of D+1, stored_energy_value() at mid-range charge,
-    computed from next_day_prices on D+1. Indexed by D; days with incomplete prices
-    are left out (value 0 in schedule_year()).
+    Value of charge left at midnight on each day D (GBP per MWh in store), from the
+    prices of D+1. Indexed by D; days with incomplete prices are left out (value 0
+    in schedule_year()).
+
+    method "shadow": the marginal value of charge at the start of D+1,
+                     stored_energy_value() at mid-range charge (the LP's dual).
+    method "mean":   ETA_D * (mean price of D+1 - deg_cost): each MWh in store sells
+                     ETA_D MWh at the average price, less wear. Simple, but it ignores
+                     that the next day can also buy cheaply, so it overvalues storage.
 
     To be usable when D is planned, next_day_prices must be known on D-1: a
     two-day-ahead forecast. Passing the real prices gives an upper bound, not a
     strategy.
     """
-    values = {date - pd.Timedelta(days=1): stored_energy_value(day.to_numpy(dtype=float), dt, deg_cost)
-              for date, day in by_day(next_day_prices) if not day.isna().any()}
+    if method not in ("shadow", "mean"):
+        raise ValueError(f"unknown method {method!r}")
+    values = {}
+    for date, day in by_day(next_day_prices):
+        p = day.to_numpy(dtype=float)
+        if np.isnan(p).any():
+            continue
+        values[date - pd.Timedelta(days=1)] = (stored_energy_value(p, dt, deg_cost) if method == "shadow"
+                                               else ETA_D * (p.mean() - deg_cost))
     return pd.Series(values, name="stored_value", dtype=float)
 
 
@@ -213,14 +225,16 @@ def _save(fig, path: Path) -> None:
 # ---------------------------------------------------------------------------
 def end_of_day_comparison(history: pd.Series, y: int) -> pd.DataFrame:
     """
-    Annual LP profit in year y under three values of charge left at midnight:
-    none, a shadow price from a two-day-ahead forecast fitted on year y - 1, and the
-    shadow price from the real next-day prices (an upper bound nobody can trade on).
+    Annual LP profit in year y under four values of charge left at midnight:
+    none, the mean price and the shadow price of a two-day-ahead forecast fitted on
+    year y - 1, and the shadow price from the real next-day prices (an upper bound
+    nobody can trade on).
     `history` must cover years y - 1 and y.
     """
     prices = year(history, y)
     forecast = PriceRegression.fit(year(history, y - 1), horizon=2).predict(history)
     rules = {"none (0)": None,
+             "forecast mean price x ETA_D": next_day_value(forecast, method="mean"),
              "forecast shadow price": next_day_value(forecast),
              "real next-day shadow price (bound)": next_day_value(prices)}
     naive = daily_summary(prices, schedule_year(prices, "naive"))["profit"].sum()

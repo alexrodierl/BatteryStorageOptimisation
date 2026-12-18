@@ -4,7 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from forecast import PriceRegression, lagged, local_dates, mae, naive_forecast, year
+from forecast import (PriceRegression, between, lagged, local_dates, mae, naive_forecast, rmse,
+                      year)
 
 CLOCKS_BACK = "2025-10-26"       # a 25-hour GB day
 CLOCKS_FORWARD = "2025-03-30"    # a 23-hour GB day
@@ -94,3 +95,17 @@ def test_year_selects_gb_calendar_days():
 def test_fit_refuses_data_without_complete_rows():
     with pytest.raises(ValueError, match="no complete rows"):
         PriceRegression.fit(series("2025-01-01", 5), horizon=1)
+
+
+def test_rmse_squares_errors_before_averaging():
+    a = pd.Series([0.0, 0.0, 0.0, np.nan])
+    b = pd.Series([3.0, 4.0, 0.0, 9.0])
+    assert rmse(a, b) == pytest.approx(np.sqrt(25 / 3))
+    assert rmse(a, b) >= mae(a, b)
+
+
+def test_between_uses_gb_days_and_excludes_the_end():
+    s = series("2025-03-29", 4)                      # spans the clocks going forward
+    part = between(s, "2025-03-30", "2025-03-31")
+    assert len(part) == 46
+    assert set(local_dates(part.index).astype(str)) == {"2025-03-30"}
