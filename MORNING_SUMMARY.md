@@ -7,6 +7,7 @@ Overnight work on Stages 5 to 8 of `docs/PLAN.md`. Each stage is a draft pull re
 | [#6 Stage 5: forecasting and uncertainty](https://github.com/alexrodierl/BatteryStorageOptimisation/pull/6) | `claude/festive-lamport-kdpqyj` | `main` |
 | [#7 Stage 6: investment case](https://github.com/alexrodierl/BatteryStorageOptimisation/pull/7) | `claude/stage-6-investment-case` | Stage 5 |
 | [#8 Stage 7: sensitivity, Spain, report](https://github.com/alexrodierl/BatteryStorageOptimisation/pull/8) | `claude/stage-7-sensitivity` | Stage 6 |
+| [#9 Stage 8: dashboard, config, CI](https://github.com/alexrodierl/BatteryStorageOptimisation/pull/9) | `claude/stage-8-dashboard` | Stage 7 |
 
 ## Stage 5: forecasting and uncertainty (#6)
 
@@ -50,6 +51,39 @@ GB 2025 average daily spread: 73.2 GBP/MWh. Biggest tornado bars: capex (±25 % 
 Spain 2025, perfect foresight: spread 85.3, LP profit 2.62m GBP, **NPV +2.27m, IRR 9.9 %**. Spain's spread sits on the GB break-even spread, a useful cross-check.
 
 **What needed help.** OMIE was blocked by the session's network policy; `www.omie.es` was added to the environment's allowed hosts (approved). Two days (30 Oct and 27 Nov 2025) exist only as later file versions; the downloader now tries versions 1 to 5.
+
+## Stage 8: dashboard, audit and polish (#9)
+
+**What it changed.**
+- `app/dashboard.py`: Streamlit dashboard. Sliders for power, capacity, efficiency, wear charge and energy capex re-run a year of trading for that design (about 2 s, then cached) and update revenue, capex, NPV, IRR and payback live. A date picker shows the day's prices, schedule and state of charge, and the Monte Carlo, NPV, tornado and break-even charts are on the page.
+- One config: `src/config.py` reads `config/assumptions.toml`, which now also holds the reference battery and the LP's wear charge. No assumed number is left in code.
+- `python src/rebuild.py` rebuilds all 16 results files in about a minute. On a fresh clone in a new virtual environment every file came back byte-identical.
+- `requirements.txt` pinned; GitHub Actions runs the tests on every pull request.
+- Audit: docstrings and type hints on every public function, small splits (`finance.returns`, `battery_lp.schedule_figure`), stale docs fixed. Three larger restructures are proposed in the PR with benefits and risks, and not done.
+- Tests: 176 pass (164 at the end of Stage 7).
+
+**How to launch the dashboard.**
+
+```bash
+pip install -r requirements.txt
+streamlit run app/dashboard.py
+```
+
+It opens at http://localhost:8501. The base design should show NPV −£10.40m and IRR −2.3 %.
+
+**Did not do.** The large refactors listed in PR #9 (splitting `battery_lp.py` into `optimiser.py` and `plotting.py`, making `src/` a package, separate dashboard requirements): each needs your agreement under CLAUDE.md.
+
+## CV bullet points
+
+**Engineering version**
+- Built a Python linear-programming model (SciPy/HiGHS) that schedules a 50 MW / 100 MWh battery against every half-hour of 2025 GB and Spanish day-ahead prices, earning 34 % more than a rule-based strategy; 176 automated tests check physical feasibility, finance identities and forecast look-ahead, run in GitHub Actions CI.
+- Developed a day-ahead price forecast (least-squares regression on lagged prices and calendar effects) that cut out-of-sample error by 28 % against a naive benchmark (MAE 18.95 vs 26.39 GBP/MWh), and showed that planning on it captures 60 % of perfect-foresight profit.
+- Shipped an interactive Streamlit dashboard and a one-command pipeline that rebuilds every result byte-identically in a clean environment, with all assumptions held in one sourced configuration file.
+
+**Finance version**
+- Valued a 20m GBP grid-scale battery from 2025 market data: NPV −10.4m GBP and IRR −2.3 % on day-ahead arbitrage in GB, against +2.3m GBP and a 9.9 % IRR (perfect foresight) in Spain; 0 % probability of a positive NPV across 10,000 Monte Carlo revenue paths.
+- Identified the conditions for profitability: break-even capex of 220 GBP/kW (vs 400 assumed) or an average daily price spread of about 112 GBP/MWh (vs 73 in GB), and quantified the value of perfect price information at 0.74m GBP a year.
+- Built the investment model with capacity fade, augmentation, LCOS and a tornado sensitivity, showing capex, battery duration and price volatility drive NPV most; delivered as a research report and an interactive dashboard.
 
 ## Things to check first
 

@@ -15,16 +15,16 @@ def solution():
 
 def test_power_limits(solution):
     c, d, _, _ = solution
-    assert np.all(c >= -TOL) and np.all(c <= m.P_MAX + TOL)
-    assert np.all(d >= -TOL) and np.all(d <= m.P_MAX + TOL)
+    assert np.all(c >= -TOL) and np.all(c <= m.DEFAULT_BATTERY.power_mw + TOL)
+    assert np.all(d >= -TOL) and np.all(d <= m.DEFAULT_BATTERY.power_mw + TOL)
 
 
 def test_state_of_charge_within_capacity(solution):
     _, _, s, _ = solution
-    assert np.all(s >= -TOL) and np.all(s <= m.E_MAX + TOL)
+    assert np.all(s >= -TOL) and np.all(s <= m.DEFAULT_BATTERY.energy_mwh + TOL)
 
 
-def check_energy_balance(c, d, s, dt, soc_start=m.SOC_0):
+def check_energy_balance(c, d, s, dt, soc_start=m.DEFAULT_BATTERY.soc_0):
     previous = np.concatenate([[soc_start], s[:-1]])
     assert np.allclose(s, m.next_soc(previous, c, d, dt), atol=TOL)
 
@@ -36,7 +36,7 @@ def test_energy_balance_holds(solution):
 
 def test_ends_at_starting_charge(solution):
     _, _, s, _ = solution
-    assert s[-1] == pytest.approx(m.SOC_0, abs=TOL)
+    assert s[-1] == pytest.approx(m.DEFAULT_BATTERY.soc_0, abs=TOL)
 
 
 def test_profit_matches_schedule(solution):
@@ -71,8 +71,8 @@ def test_half_hourly_schedule_is_feasible(periods):
     prices = np.resize(np.repeat(m.SAMPLE_PRICES, 2), periods)
     c, d, s, _ = m.optimise(prices, dt=m.DT_GB)
     check_energy_balance(c, d, s, m.DT_GB)
-    assert np.all(s >= -TOL) and np.all(s <= m.E_MAX + TOL)
-    assert s[-1] == pytest.approx(m.SOC_0, abs=TOL)
+    assert np.all(s >= -TOL) and np.all(s <= m.DEFAULT_BATTERY.energy_mwh + TOL)
+    assert s[-1] == pytest.approx(m.DEFAULT_BATTERY.soc_0, abs=TOL)
 
 
 def test_profit_does_not_depend_on_period_length():
@@ -117,11 +117,11 @@ def test_degradation_does_not_stop_it_below_threshold():
     assert simultaneous(c, d) > 0
 
 
-@pytest.mark.parametrize("soc_start", [0.0, m.E_MAX])
+@pytest.mark.parametrize("soc_start", [0.0, m.DEFAULT_BATTERY.energy_mwh])
 def test_starts_from_given_charge_and_may_end_anywhere(soc_start):
     c, d, s, _ = m.optimise(m.SAMPLE_PRICES, soc_start=soc_start, soc_end=None)
     check_energy_balance(c, d, s, m.DT, soc_start)
-    assert np.all(s >= -TOL) and np.all(s <= m.E_MAX + TOL)
+    assert np.all(s >= -TOL) and np.all(s <= m.DEFAULT_BATTERY.energy_mwh + TOL)
 
 
 def test_free_end_of_day_sells_what_is_left():
@@ -137,12 +137,12 @@ def test_naive_matches_hand_calculation_from_empty():
     # Charge at t12 (48), t13 (41), t14 (45); discharge at t17 (118), t18 (135), t19 (121).
     # In time order: 50 MW, 50 MW, then the rest to fill (100 / ETA_C - 100);
     # sell 50 MW at 118, then what remains (100 * ETA_D - 50) at 135; empty by t19.
-    top_up = 100 / m.ETA_C - 100
-    last_sale = 100 * m.ETA_D - 50
+    top_up = 100 / m.DEFAULT_BATTERY.eta_c - 100
+    last_sale = 100 * m.DEFAULT_BATTERY.eta_d - 50
     expected = -(48 * 50 + 41 * 50 + 45 * top_up) + 118 * 50 + 135 * last_sale
     c, d, s, profit = m.naive_schedule(m.SAMPLE_PRICES, deg_cost=0.0, soc_start=0.0)
     assert profit == pytest.approx(expected)
-    assert s.max() == pytest.approx(m.E_MAX)          # uses the whole battery
+    assert s.max() == pytest.approx(m.DEFAULT_BATTERY.energy_mwh)          # uses the whole battery
     assert s[-1] == pytest.approx(0.0, abs=TOL)
     assert d[19] == 0.0                               # the third sale finds it empty
 
@@ -159,12 +159,12 @@ def test_naive_includes_degradation_cost():
     (np.repeat(m.SAMPLE_PRICES, 2), m.DT_GB),
     (np.array([-20.0] * 4 + [30.0] * 4), m.DT),
 ])
-@pytest.mark.parametrize("soc_start", [0.0, m.SOC_0, m.E_MAX])
+@pytest.mark.parametrize("soc_start", [0.0, m.DEFAULT_BATTERY.soc_0, m.DEFAULT_BATTERY.energy_mwh])
 def test_naive_schedule_is_physically_feasible(prices, dt, soc_start):
     c, d, s, _ = m.naive_schedule(prices, dt, soc_start=soc_start)
-    assert np.all(c >= 0) and np.all(c <= m.P_MAX + TOL)
-    assert np.all(d >= 0) and np.all(d <= m.P_MAX + TOL)
-    assert np.all(s >= -TOL) and np.all(s <= m.E_MAX + TOL)
+    assert np.all(c >= 0) and np.all(c <= m.DEFAULT_BATTERY.power_mw + TOL)
+    assert np.all(d >= 0) and np.all(d <= m.DEFAULT_BATTERY.power_mw + TOL)
+    assert np.all(s >= -TOL) and np.all(s <= m.DEFAULT_BATTERY.energy_mwh + TOL)
     check_energy_balance(c, d, s, dt, soc_start)
     assert simultaneous(c, d) == 0
 
@@ -197,7 +197,7 @@ def test_naive_profits_from_negative_prices():
     (np.array([-20.0, 30.0] * 24), m.DT_GB),
     (np.random.default_rng(0).normal(60, 40, 48), m.DT_GB),
 ])
-@pytest.mark.parametrize("soc_start", [0.0, m.SOC_0])
+@pytest.mark.parametrize("soc_start", [0.0, m.DEFAULT_BATTERY.soc_0])
 def test_naive_never_beats_the_lp_from_the_same_start(prices, dt, soc_start):
     # The naive schedule satisfies the LP's constraints when the end of day is free,
     # so it cannot beat the optimum.
@@ -216,7 +216,7 @@ def test_naive_rejects_too_few_periods():
 def test_terminal_value_keeps_charge_and_is_not_counted_as_cash():
     # Worth more in store than any price in the day: fill up and keep it.
     c, d, s, profit = m.optimise(m.SAMPLE_PRICES, soc_end=None, terminal_value=500.0)
-    assert s[-1] == pytest.approx(m.E_MAX, abs=TOL)
+    assert s[-1] == pytest.approx(m.DEFAULT_BATTERY.energy_mwh, abs=TOL)
     assert profit == pytest.approx(m.schedule_profit(m.SAMPLE_PRICES, c, d, m.DT))
 
 
@@ -226,7 +226,7 @@ def test_zero_terminal_value_matches_the_default():
     assert zero[3] == pytest.approx(free[3])
 
 
-@pytest.mark.parametrize("soc", [10.0, m.SOC_0, 90.0])
+@pytest.mark.parametrize("soc", [10.0, m.DEFAULT_BATTERY.soc_0, 90.0])
 def test_stored_energy_value_is_the_slope_of_best_profit(soc):
     # The shadow price equals the finite-difference slope dV/ds of the day's best profit.
     step = 0.5                                         # MWh
@@ -238,7 +238,7 @@ def test_stored_energy_value_is_the_slope_of_best_profit(soc):
 def test_stored_energy_on_a_flat_day_is_worth_its_sale_price():
     # One MWh in store delivers ETA_D MWh to the grid at p, less wear: ETA_D * (p - k).
     p = 80.0
-    assert m.stored_energy_value(np.full(48, p), m.DT_GB) == pytest.approx(m.ETA_D * (p - m.DEGRADATION_COST))
+    assert m.stored_energy_value(np.full(48, p), m.DT_GB) == pytest.approx(m.DEFAULT_BATTERY.eta_d * (p - m.DEGRADATION_COST))
 
 
 def test_stored_energy_value_falls_as_the_battery_fills():

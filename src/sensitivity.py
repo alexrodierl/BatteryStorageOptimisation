@@ -64,7 +64,8 @@ def scale_volatility(prices: pd.Series, factor: float) -> pd.Series:
 
 
 @lru_cache(maxsize=None)
-def _history() -> pd.Series:
+def price_history() -> pd.Series:
+    """TRAIN_YEAR and TEST_YEAR GB prices, read once (from the cache in data/)."""
     return fetch_prices(f"{TRAIN_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
 
 
@@ -76,7 +77,7 @@ def annual_net_revenue(scenario: Scenario, history: pd.Series | None = None) -> 
     """
     if scenario.strategy not in STRATEGIES:
         raise ValueError(f"unknown strategy {scenario.strategy!r}")
-    history = scale_volatility(_history() if history is None else history, scenario.volatility)
+    history = scale_volatility(price_history() if history is None else history, scenario.volatility)
     prices = year(history, TEST_YEAR)
     plan = plans(history)["regression forecast"] if scenario.strategy == "forecast" else None
     schedule = schedule_year(prices, "lp", scenario.deg_cost, plan_prices=plan,
@@ -88,6 +89,7 @@ _revenue = lru_cache(maxsize=None)(annual_net_revenue)    # runs on the cached h
 
 
 def project_npv(a: FinanceAssumptions, scenario: Scenario = Scenario()) -> float:
+    """NPV of the base finance case with the revenue of `scenario`."""
     return npv(a.discount_rate, cash_flows(a, _revenue(scenario), scenario.battery))
 
 
@@ -143,6 +145,7 @@ def break_even_volatility(a: FinanceAssumptions, strategy: str = "forecast") -> 
 
 # ---------------------------------------------------------------------------
 def plot_tornado(table: pd.DataFrame, base: float, title: str, path: Path) -> None:
+    """Horizontal bars from the base NPV to the low- and high-input NPVs."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -166,6 +169,7 @@ def plot_tornado(table: pd.DataFrame, base: float, title: str, path: Path) -> No
 
 
 def plot_break_even(curve: pd.DataFrame, base_capex: float, title: str, path: Path) -> None:
+    """Break-even capex against the spread factor, with the assumed capex marked."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -195,9 +199,10 @@ def _save(fig, path: Path) -> None:
 
 
 def main() -> None:
+    """Tornado, break-even capex and spread for both strategies; print and save."""
     a = load_assumptions()
     base = project_npv(a)
-    spread = daily_spread(year(_history(), TEST_YEAR)).mean()
+    spread = daily_spread(year(price_history(), TEST_YEAR)).mean()
     base_kw = capex(a) / (DEFAULT_BATTERY.power_mw * 1000.0)
     print(f"\nGB {TEST_YEAR}, base NPV {base:,.0f} GBP; average daily spread {spread:.1f} GBP/MWh")
 

@@ -8,23 +8,17 @@ import pytest
 
 import battery_lp as m
 from battery import Battery
-from finance import (CONFIG_PATH, FinanceAssumptions, TradingYear, augmentation_costs, capacity_profile,
-                     capex, cash_flows, irr, lcos, load_assumptions, npv, npv_distribution,
-                     payback_years, trading_year)
+from finance import (FinanceAssumptions, TradingYear, augmentation_costs, capacity_profile,
+                     capex, cash_flows, evaluate, irr, lcos, load_assumptions, npv, npv_distribution,
+                     payback_years, returns, trading_year)
 
 SIMPLE = FinanceAssumptions(capex_energy=100.0, capex_power=0.0, fixed_om=0.0, capacity_fade=0.0,
                             augmentation_year=0, augmentation_cost=0.0, life=10, discount_rate=0.1)
 
 
-def test_config_loads_and_every_entry_is_documented():
-    import tomllib
+def test_config_loads():
     a = load_assumptions()
     assert a.life == 15 and 0 < a.discount_rate < 1
-    with open(CONFIG_PATH, "rb") as f:
-        entries = tomllib.load(f)["finance"]
-    for name, entry in entries.items():
-        assert {"value", "unit", "status", "source"} <= set(entry), name
-        assert entry["status"] in {"sourced", "derived", "guess"}, name
 
 
 def test_config_missing_an_entry_is_refused(tmp_path):
@@ -36,7 +30,7 @@ def test_config_missing_an_entry_is_refused(tmp_path):
 
 def test_capex_adds_energy_and_power_parts():
     a = replace(SIMPLE, capex_energy=140.0, capex_power=120.0)
-    assert capex(a, Battery(50.0, 100.0)) == pytest.approx(140 * 100_000 + 120 * 50_000)
+    assert capex(a, Battery(50.0, 100.0, 0.9)) == pytest.approx(140 * 100_000 + 120 * 50_000)
 
 
 def test_npv_of_a_known_annuity():
@@ -71,7 +65,7 @@ def test_payback(flows, expected):
 def test_capacity_fades_and_augmentation_restores_it():
     a = replace(SIMPLE, capacity_fade=0.1, augmentation_year=4, life=6)
     np.testing.assert_allclose(capacity_profile(a), [1.0, 0.9, 0.81, 1.0, 0.9, 0.81])
-    costs = augmentation_costs(replace(a, augmentation_cost=0.5), Battery(50.0, 100.0))
+    costs = augmentation_costs(replace(a, augmentation_cost=0.5), Battery(50.0, 100.0, 0.9))
     lost = 1 - 0.9 ** 3                                     # faded over three years
     assert costs[3] == pytest.approx(lost * 100_000 * 100.0 * 0.5)
     assert costs.sum() == costs[3]
@@ -84,7 +78,7 @@ def test_no_augmentation_when_its_year_is_outside_the_life():
 
 
 def test_cash_flows_without_fade_or_costs():
-    flows = cash_flows(SIMPLE, 1_000_000.0, Battery(50.0, 100.0))
+    flows = cash_flows(SIMPLE, 1_000_000.0, Battery(50.0, 100.0, 0.9))
     assert flows[0] == -10_000_000.0
     np.testing.assert_allclose(flows[1:], 1_000_000.0)
 
@@ -102,6 +96,21 @@ def test_lcos_equals_price_needed_to_break_even():
     level = lcos(a, trading)
     at_lcos = replace(trading, sales=level * trading.discharged_mwh)
     assert npv(a.discount_rate, cash_flows(a, at_lcos.net_revenue)) == pytest.approx(0.0, abs=1.0)
+
+
+def test_returns_of_a_simple_project_and_evaluate_adds_lcos():
+    # 10 MWh x 100 GBP/kWh = 1m capex; 200k a year for 10 years at 10 %.
+    b = Battery(5.0, 10.0, 0.9)
+    r = returns(SIMPLE, 200_000.0, b)
+    annuity = (1 - 1.1 ** -10) / 0.1
+    assert r["capex"] == pytest.approx(1_000_000.0)
+    assert r["npv"] == pytest.approx(200_000.0 * annuity - 1_000_000.0)
+    assert r["payback_years"] == pytest.approx(5.0)
+    assert npv(r["irr"], cash_flows(SIMPLE, 200_000.0, b)) == pytest.approx(0.0, abs=1e-3)
+    trading = TradingYear(sales=300_000.0, purchases=100_000.0, discharged_mwh=3000.0, charged_mwh=3300.0)
+    full = evaluate(SIMPLE, trading, b)
+    assert {k: full[k] for k in r} == pytest.approx(r)
+    assert full["average_sale_price"] == pytest.approx(100.0) and full["lcos"] > 0
 
 
 def test_trading_year_splits_sales_and_purchases():

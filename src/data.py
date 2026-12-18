@@ -134,6 +134,7 @@ def download_raw(start: TimeLike, end: TimeLike) -> pd.DataFrame:
 # 3. Cache
 # ---------------------------------------------------------------------------
 def load_cache(path: Path = CACHE_PATH) -> pd.Series:
+    """Read a cached price CSV as a UTC-indexed Series."""
     if not Path(path).exists():
         return pd.Series(dtype=float, name="price",
                          index=pd.DatetimeIndex([], tz="UTC", name="startTime"))
@@ -144,6 +145,7 @@ def load_cache(path: Path = CACHE_PATH) -> pd.Series:
 
 
 def save_cache(s: pd.Series, path: Path = CACHE_PATH) -> None:
+    """Write a price Series to the cache CSV, creating the folder if needed."""
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     s.sort_index().to_frame().to_csv(path, float_format="%.2f")
 

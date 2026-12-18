@@ -35,11 +35,18 @@ The full write-up, with method, charts and limitations, is in **[docs/REPORT.md]
 
 ## Run it
 
-Python 3.11 or later.
+Python 3.11 or later; the pinned versions in `requirements.txt` are tested on Python 3.13.
 
 ```bash
 pip install -r requirements.txt
 python -m pytest                             # run the tests
+python src/rebuild.py                        # rebuild every result and chart from scratch (about 1 minute)
+streamlit run app/dashboard.py               # interactive dashboard
+```
+
+The rebuild empties `results/` and reproduces the committed files exactly (checked in a fresh virtual environment). Each step can also be run on its own:
+
+```bash
 python src/battery_lp.py --date 2025-06-21   # schedule one real GB day
 python src/backtest.py                       # every 2025 day, LP against the baseline
 python src/forecast.py                       # forecast errors (MAE, RMSE)
@@ -49,7 +56,15 @@ python src/sensitivity.py                    # tornado chart and break-evens
 python src/markets.py                        # GB against Spain
 ```
 
-Other options: `python src/battery_lp.py` runs a built-in sample day, `python src/battery_lp.py prices.csv` runs a file with one price per line, `--sample-days` charts five chosen days, and `python src/price_summary.py` prints price statistics.
+### Dashboard
+
+`streamlit run app/dashboard.py` opens a page in the browser (http://localhost:8501). Sliders set power, capacity, round-trip efficiency, the LP's wear charge and energy capex; the page reruns a full year of forecast-then-optimise trading for that design (about 2 seconds, then cached) and shows net revenue, capex, NPV, IRR and payback. Pick a date to see that day's prices, schedule and state of charge. The Monte Carlo histogram, NPV distribution, tornado and break-even charts are shown from `results/`.
+
+![Dashboard](docs/dashboard.png)
+
+### Other options
+
+`python src/battery_lp.py` runs a built-in sample day, `python src/battery_lp.py prices.csv` runs a file with one price per line, `--sample-days` charts five chosen days, and `python src/price_summary.py` prints price statistics.
 
 Prices come from the Elexon Insights API (GB, Market Index Data, no key) and OMIE day-ahead files (Spain). Both are cached in `data/`, so the scripts run offline after the first download. Charts and tables are written to `results/`.
 
@@ -59,7 +74,8 @@ Prices come from the Elexon Insights API (GB, Market Index Data, no key) and OMI
 |---|---|
 | `src/` | model code, one module per job: see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | `config/assumptions.toml` | investment assumptions with units, sources and status |
-| `tests/` | pytest suite: physical feasibility, finance identities, no look-ahead in forecasts |
+| `app/dashboard.py` | Streamlit dashboard |
+| `tests/` | pytest suite: physical feasibility, finance identities, no look-ahead in forecasts; run by GitHub Actions on every pull request |
 | `docs/` | [research report](docs/REPORT.md), [plan](docs/PLAN.md), [architecture](docs/ARCHITECTURE.md) |
 | `results/` | charts and CSV outputs |
 | [TECHNICAL_DEBT.md](TECHNICAL_DEBT.md) | known simplifications and planned fixes |
