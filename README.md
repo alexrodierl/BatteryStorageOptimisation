@@ -60,6 +60,7 @@ python src/finance.py                        # NPV, IRR, payback, LCOS, P(NPV > 
 python src/sensitivity.py                    # tornado chart and break-evens
 python src/markets.py                        # GB against Spain
 python src/stacking.py                       # arbitrage plus Dynamic Containment
+python src/robustness.py                     # NPV at 2024 to 2025 price levels
 python src/rebuild.py                        # every result and chart, in order
 ```
 

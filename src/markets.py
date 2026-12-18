@@ -28,7 +28,7 @@ from battery_lp import DT_GB, RESULTS
 from config import CONFIG_PATH, load_section
 from data import ES_TZ, GB_TZ, fetch_prices, fetch_prices_es
 from finance import capex, evaluate, load_assumptions, trading_year
-from forecast import TEST_YEAR, TRAIN_YEAR, mae, year
+from forecast import REFIT_WINDOW_DAYS, TEST_YEAR, TRAIN_YEAR, mae, rolling_forecast, year
 from price_summary import daily_spread
 from uncertainty import plans
 
@@ -89,6 +89,7 @@ def compare(market: Market) -> dict[str, float]:
             "net_revenue": finance["net_revenue"], "npv": finance["npv"], "irr": finance["irr"],
             "lcos": finance["lcos"], "average_sale_price": finance["average_sale_price"],
             "forecast_mae": mae(forecast, prices),
+            "forecast_mae_refitted": mae(rolling_forecast(market.history, YEAR, tz=market.tz), prices),
             "lp_profit_forecast": forecast_daily["profit"].sum(),
             "share_of_perfect_pct": 100.0 * forecast_daily["profit"].sum() / lp_daily["profit"].sum(),
             "net_revenue_forecast": finance_forecast["net_revenue"],
@@ -152,6 +153,7 @@ def main() -> None:
             ("average sale price (GBP/MWh)", "average_sale_price", "{:.1f}"),
             ("idle days (missing prices)", "idle_days", "{:.0f}"),
             ("forecast MAE (GBP/MWh)", "forecast_mae", "{:.2f}"),
+            (f"  refitted monthly on {REFIT_WINDOW_DAYS} days", "forecast_mae_refitted", "{:.2f}"),
             ("LP on forecast: profit after wear", "lp_profit_forecast", "{:,.0f}"),
             ("  share of perfect foresight", "share_of_perfect_pct", "{:.1f} %"),
             ("  net trading revenue (GBP)", "net_revenue_forecast", "{:,.0f}"),

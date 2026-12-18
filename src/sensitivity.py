@@ -80,8 +80,8 @@ def price_history() -> pd.Series:
 
 @lru_cache(maxsize=None)
 def reserve_history() -> pd.DataFrame:
-    """TEST_YEAR Dynamic Containment prices on the GB half-hour grid (cache in data/)."""
-    return fetch_dc_prices(f"{TEST_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
+    """TEST_YEAR Dynamic Containment prices on the half-hour grid of its EFA days (cache in data/)."""
+    return fetch_dc_prices(f"{TEST_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01", efa=True)
 
 
 def reserve_plan(reserve: pd.DataFrame, strategy: str) -> pd.DataFrame:
@@ -106,8 +106,9 @@ def annual_trading(scenario: Scenario, history: pd.Series | None = None) -> Trad
     if scenario.strategy not in STRATEGIES:
         raise ValueError(f"unknown strategy {scenario.strategy!r}")
     history = scale_volatility(price_history() if history is None else history, scenario.volatility)
-    prices = year(history, TEST_YEAR)
-    plan = plans(history)["regression forecast"] if scenario.strategy == "forecast" else None
+    stacked = scenario.reserve_factor > 0         # stacking runs on EFA days (23:00 to 23:00)
+    prices = year(history, TEST_YEAR, efa=stacked)
+    plan = plans(history, efa=stacked)["regression forecast"] if scenario.strategy == "forecast" else None
     reserve = offer = None
     if scenario.reserve_factor > 0:
         dc = reserve_history()

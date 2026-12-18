@@ -28,7 +28,8 @@ from backtest import daily_summary, schedule_year, uplift_pct
 from battery import DEFAULT_BATTERY, Battery
 from battery_lp import DEGRADATION_COST, DT_GB, RESULTS, schedule_profit
 from data import GB_TZ, fetch_prices
-from forecast import TEST_YEAR, TRAIN_YEAR, PriceRegression, mae, naive_forecast, year
+from forecast import (REFIT_WINDOW_DAYS, TEST_YEAR, TRAIN_YEAR, PriceRegression, mae, naive_forecast,
+                      rolling_forecast, year)
 
 N_YEARS = 1000          # simulated price years
 BLOCK_DAYS = 7          # length of each resampled block of errors, days
@@ -36,21 +37,23 @@ PERIODS_PER_DAY = 48    # half-hours per UTC day: blocks start at UTC midnight
 PERCENTILES = (5, 95)
 SEED = 2025             # fixed so the reported distribution reproduces
 PERFECT = "perfect foresight"
+REFITTED = "regression, refitted"   # forecast.rolling_forecast: reported for comparison only
 
 
 # ---------------------------------------------------------------------------
 # 1. Forecast-then-optimise against perfect foresight
 # ---------------------------------------------------------------------------
-def plans(history: pd.Series, tz: str = GB_TZ) -> dict[str, pd.Series]:
+def plans(history: pd.Series, tz: str = GB_TZ, efa: bool = False) -> dict[str, pd.Series]:
     """
     The forecasts the LP plans each TEST_YEAR day on, fitted on TRAIN_YEAR, with days
-    in time zone `tz`. The regression falls back to the naive forecast where one of its
-    lags is missing.
+    in time zone `tz` (EFA days with efa=True, for stacking). The regression falls back
+    to the naive forecast where one of its lags is missing. Every value is known a day
+    ahead: the regression coefficients were fitted before TEST_YEAR.
     """
     naive = naive_forecast(history, tz)
     regression = PriceRegression.fit(year(history, TRAIN_YEAR, tz), horizon=1, tz=tz).predict(history)
-    return {"regression forecast": year(regression.fillna(naive), TEST_YEAR, tz),
-            "naive forecast": year(naive, TEST_YEAR, tz)}
+    return {"regression forecast": year(regression.fillna(naive), TEST_YEAR, tz, efa),
+            "naive forecast": year(naive, TEST_YEAR, tz, efa)}
 
 
 def value_of_information(prices: pd.Series, forecasts: dict[str, pd.Series],
@@ -153,10 +156,12 @@ def main() -> None:
     history = fetch_prices(f"{TRAIN_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
     prices = year(history, TEST_YEAR)
     forecasts = plans(history)
+    refitted = rolling_forecast(history, TEST_YEAR).fillna(forecasts["naive forecast"])
 
-    table, schedules = value_of_information(prices, forecasts)
+    table, schedules = value_of_information(prices, forecasts | {REFITTED: refitted})
     print(f"\nGB {TEST_YEAR}: LP planned on each price series, paid the real prices "
-          f"(forecasts fitted on {TRAIN_YEAR})")
+          f"(forecasts fitted on {TRAIN_YEAR}; '{REFITTED}' refitted monthly on the last "
+          f"{REFIT_WINDOW_DAYS} days)")
     print(f"  {'plan':<22} {'MAE':>6} {'profit':>12} {'% of perfect':>13} "
           f"{'gap (VoPI)':>11} {'vs naive rule':>14} {'idle days':>10}")
     for name, r in table.iterrows():

@@ -37,15 +37,14 @@ import numpy as np
 import pandas as pd
 
 from battery import DEFAULT_BATTERY, Battery
-from battery_lp import (DEGRADATION_COST, DT_GB, RESULTS, Reserve, naive_schedule, optimise,
-                        optimise_stacked, schedule_profit, stored_energy_value)
+from battery_lp import (DEGRADATION_COST, DT_GB, RESULTS, SIMULTANEOUS_TOL, Reserve, naive_schedule,
+                        optimise, optimise_stacked, schedule_profit, stored_energy_value)
 from data import GB_TZ, by_day, fetch_prices
 from forecast import TEST_YEAR, PriceRegression, year
 from price_summary import profitable_days
 
 SOC_START = 0.0                            # MWh at 00:00 on 1 January
 DEG_COST_SWEEP = (0.0, 5.0, 10.0, 20.0)    # GBP per MWh discharged
-SIMULTANEOUS_TOL = 1e-3                    # MW: c and d both above this counts as simultaneous
 
 
 def schedule_year(prices: pd.Series, strategy: str = "lp", deg_cost: float = DEGRADATION_COST,
@@ -66,9 +65,11 @@ def schedule_year(prices: pd.Series, strategy: str = "lp", deg_cost: float = DEG
 
     reserve_plan stacks frequency response on the LP: the availability prices it plans
     on (columns "low" and "high" in GBP per MW per hour, "block" the contract block),
-    on the same UTC grid as `prices`. optimise_stacked() then plans each day; a missing
-    reserve price plans as 0 (no reserve offered). headroom=False drops the
-    state-of-charge headroom rows (an upper bound; see Reserve).
+    on the same UTC grid as `prices`. optimise_stacked() then plans each EFA day
+    (23:00 to 23:00 local), so every 4-hour EFA block lies within one LP and holds one
+    reserve level; `prices` should then cover whole EFA days. A missing reserve price
+    plans as 0 (no reserve offered). headroom=False drops the state-of-charge headroom
+    rows (a relaxation; see Reserve).
 
     A day is idle (no trades, charge kept) if its real prices or its plan are
     incomplete. Returns one row per period, UTC index, with columns
@@ -78,12 +79,11 @@ def schedule_year(prices: pd.Series, strategy: str = "lp", deg_cost: float = DEG
         raise ValueError(f"unknown strategy {strategy!r}")
     if reserve_plan is not None and strategy != "lp":
         raise ValueError("only the LP can stack frequency response")
-    plan_days = dict(iter(by_day(plan_prices, tz))) if plan_prices is not None else {}
     frames = []
     soc = soc_start
-    for date, day in by_day(prices, tz):
+    for date, day in by_day(prices, tz, efa=reserve_plan is not None):
         p = day.to_numpy(dtype=float)
-        plan = plan_days[date].to_numpy(dtype=float) if plan_prices is not None else p
+        plan = plan_prices.reindex(day.index).to_numpy(dtype=float) if plan_prices is not None else p
         r_low = r_high = np.zeros(len(p))
         if np.isnan(p).any() or np.isnan(plan).any():
             c = d = np.zeros(len(p))

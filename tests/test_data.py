@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from data import (MAX_GAP_FILL, by_day, clean_dc_blocks, clean_prices, fetch_dc_prices, fetch_prices,
+from data import (MAX_GAP_FILL, by_day, clean_dc_blocks, clean_prices, day_keys, fetch_dc_prices, fetch_prices,
                   omie_day_series, parse_omie_day, prices_for_day, reserve_on_grid, save_cache)
 
 
@@ -184,3 +184,13 @@ def test_committed_dc_cache_covers_2025():
     r = fetch_dc_prices("2025-01-01", "2026-01-01")
     assert len(r) == 17520 and not r[["low", "high"]].isna().any().any()
     assert (r["block"] >= 0).all()
+
+
+def test_efa_days_run_from_23_00_to_23_00_local():
+    # Winter (GMT): 23:00 UTC on the 14th opens EFA day 15th. Summer (BST): 22:00 UTC is 23:00 local.
+    winter = pd.date_range("2025-01-14 22:30", periods=3, freq="30min", tz="UTC")
+    assert [str(d) for d in day_keys(winter, efa=True)] == ["2025-01-14", "2025-01-15", "2025-01-15"]
+    summer = pd.date_range("2025-07-14 21:30", periods=3, freq="30min", tz="UTC")
+    assert [str(d) for d in day_keys(summer, efa=True)] == ["2025-07-14", "2025-07-15", "2025-07-15"]
+    s = pd.Series(1.0, index=pd.date_range("2025-01-14 23:00", periods=48, freq="30min", tz="UTC"))
+    assert by_day(s, efa=True).ngroups == 1 and by_day(s).ngroups == 2

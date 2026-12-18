@@ -19,7 +19,7 @@ from typing import Literal
 
 import numpy as np
 from matplotlib.figure import Figure     # no pyplot: no global state or window
-from scipy.optimize import linprog
+from scipy.optimize import Bounds, LinearConstraint, linprog, milp
 
 from battery import DEFAULT_BATTERY, Battery
 from config import load_section
@@ -37,6 +37,7 @@ DEGRADATION_COST = load_section("dispatch", ["degradation_cost"])["degradation_c
 RESERVE_DURATION_H = load_section("reserve", ["duration_h"])["duration_h"]
                           # hours the battery must sustain its full reserved power
 
+SIMULTANEOUS_TOL = 1e-3   # MW: charge and discharge both above this in one period count as simultaneous
 RESULTS = Path(__file__).resolve().parent.parent / "results"
 
 # Five 2025 days chosen to show different conditions. Two are clock-change days
@@ -119,8 +120,9 @@ def optimise(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_C
     energy, which pays when p_t < 0. Reducing c by e and d by eta_rt * e keeps every
     s_t the same and changes profit by  e * dt * (p_t * (1 - eta_rt) + deg_cost * eta_rt),
     so whenever  p_t > -deg_cost * eta_rt / (1 - eta_rt)  (-111 at 12.3 GBP/MWh and 90 %)
-    no optimum does both. Below that price it still can: only a binary variable (MILP)
-    rules it out completely.
+    no optimum does both. Below that price it still can, so if the LP's answer charges
+    and discharges in the same period, _solve() solves again with a binary variable per
+    period that allows only one of the two (a MILP; see _exclusive()).
 
     linprog MINIMISES, so we hand it the negative of the profit.
     """
@@ -148,16 +150,19 @@ def stored_energy_value(prices: np.ndarray, dt: float = DT, deg_cost: float = DE
     Typical size: one MWh in store spares buying 1/eta_c MWh in the day's cheapest
     useful period, so the value is near p_cheap / eta_c, not the day's mean price.
     """
-    res = _solve(prices, dt, deg_cost, battery.soc_0 if soc is None else soc, None, 0.0, battery)
+    res = _solve(prices, dt, deg_cost, battery.soc_0 if soc is None else soc, None, 0.0, battery,
+                 exclusive=False)                 # a MILP has no dual values
     return float(-res.eqlin.marginals[0])
 
 
 def _solve(prices: np.ndarray, dt: float, deg_cost: float, soc_start: float,
            soc_end: float | None, terminal_value: float, battery: Battery,
-           reserve: "Reserve | None" = None):
+           reserve: "Reserve | None" = None, exclusive: bool = True):
     """
     Build and solve the LP described in optimise(), or with `reserve` the stacked LP
-    described in optimise_stacked(); returns scipy's OptimizeResult.
+    described in optimise_stacked(); returns scipy's OptimizeResult. With exclusive=True,
+    an answer that charges and discharges in the same period is replaced by the MILP
+    that forbids it (_exclusive()); x then holds the same variables as the LP's.
     """
     T = len(prices)
     C, D, S = 0, T, 2 * T             # where each block starts inside x; the reserve
@@ -203,6 +208,36 @@ def _solve(prices: np.ndarray, dt: float, deg_cost: float, soc_start: float,
     res = linprog(cost, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=b_eq, bounds=bounds, method="highs")
     if not res.success:
         raise RuntimeError(res.message)
+    if exclusive and np.any(np.minimum(res.x[C:C + T], res.x[D:D + T]) > SIMULTANEOUS_TOL):
+        return _exclusive(cost, A_ub, b_ub, A_eq, b_eq, bounds, T, p_max)
+    return res
+
+
+def _exclusive(cost: np.ndarray, A_ub: np.ndarray | None, b_ub: np.ndarray | None,
+               A_eq: np.ndarray, b_eq: np.ndarray, bounds: list[tuple[float, float]],
+               T: int, p_max: float):
+    """
+    The LP of _solve() plus one binary u_t per period (1 = may charge, 0 = may discharge):
+        c_t <= P u_t,    d_t <= P (1 - u_t)
+    solved with scipy.optimize.milp (HiGHS branch and bound). The binaries are appended
+    after the LP's variables and dropped from the returned x.
+    """
+    n_var = len(cost)
+    rows = np.zeros((2 * T, n_var + T))
+    for t in range(T):
+        rows[t, t], rows[t, n_var + t] = 1.0, -p_max                # c_t - P u_t <= 0
+        rows[T + t, T + t], rows[T + t, n_var + t] = 1.0, p_max     # d_t + P u_t <= P
+    pad = np.zeros((len(A_eq), T))
+    constraints = [LinearConstraint(np.hstack([A_eq, pad]), b_eq, b_eq),
+                   LinearConstraint(rows, -np.inf, np.r_[np.zeros(T), np.full(T, p_max)])]
+    if A_ub is not None:
+        constraints.append(LinearConstraint(np.hstack([A_ub, np.zeros((len(A_ub), T))]), -np.inf, b_ub))
+    lower, upper = np.array(bounds + [(0, 1)] * T, dtype=float).T
+    res = milp(np.r_[cost, np.zeros(T)], integrality=np.r_[np.zeros(n_var), np.ones(T)],
+               bounds=Bounds(lower, upper), constraints=constraints)
+    if not res.success:
+        raise RuntimeError(res.message)
+    res.x = res.x[:n_var]
     return res
 
 

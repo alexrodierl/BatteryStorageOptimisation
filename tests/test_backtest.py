@@ -61,10 +61,10 @@ def test_day_with_missing_prices_idles_and_keeps_its_charge():
     assert day2["naive_soc_end"] == pytest.approx(out["naive_soc_end"].iloc[0])
 
 
-def test_counts_simultaneous_charge_and_discharge():
-    burn = np.r_[[-80.0] * 12, [50.0] * 36]      # above -90, so only without wear
-    assert run_backtest(series(burn), deg_cost=0.0)["lp_simultaneous_periods"].iloc[0] > 0
-    assert run_backtest(series(burn), deg_cost=10.0)["lp_simultaneous_periods"].iloc[0] == 0
+def test_never_charges_and_discharges_at_once_even_without_wear():
+    burn = np.r_[[-80.0] * 12, [50.0] * 36]      # the plain LP burns energy here at k = 0
+    for k in (0.0, 10.0):
+        assert run_backtest(series(burn), deg_cost=k)["lp_simultaneous_periods"].iloc[0] == 0
 
 
 def test_lp_beats_naive_over_the_period(three_days):
@@ -174,3 +174,17 @@ def test_only_the_lp_can_stack_reserve():
     prices = series(DAY_3)
     with pytest.raises(ValueError):
         schedule_year(prices, "naive", reserve_plan=flat_reserve(prices, 5.0, 3.0))
+
+
+def test_stacking_runs_on_efa_days_so_a_block_over_midnight_holds_one_level():
+    # Two EFA days, 23:00 on 31 December to 23:00 on 2 January (GMT = UTC). The block from
+    # 23:00 to 03:00 crosses midnight; on calendar days its two parts were separate LPs.
+    values = np.r_[[-20.0] * 2, DAY_3, DAY_3[:-2]]
+    prices = pd.Series(values, index=pd.date_range("2024-12-31 23:00", periods=len(values),
+                                                   freq="30min", tz="UTC"))
+    reserve = flat_reserve(prices, 6.0, 4.0)
+    schedule = schedule_year(prices, "lp", reserve_plan=reserve)
+    assert sorted(set(schedule["date"].astype(str))) == ["2025-01-01", "2025-01-02"]
+    for side in ("reserve_low_mw", "reserve_high_mw"):
+        per_block = schedule[side].groupby(reserve["block"]).nunique()
+        assert (per_block == 1).all()

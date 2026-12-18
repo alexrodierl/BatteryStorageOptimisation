@@ -98,23 +98,62 @@ def simultaneous(c, d):
     return int(np.sum(np.minimum(c, d) > TOL))
 
 
-def test_without_degradation_the_lp_burns_energy_at_negative_prices():
+def relaxed(prices, deg_cost):
+    """The plain LP (no binary variable) for a self-contained day: (c, d, profit)."""
+    T, b = len(prices), m.DEFAULT_BATTERY
+    res = m._solve(prices, m.DT, deg_cost, b.soc_0, b.soc_0, 0.0, b, exclusive=False)
+    c, d = res.x[:T], res.x[T:2 * T]
+    return c, d, m.schedule_profit(prices, c, d, m.DT, deg_cost)
+
+
+BURN_DAY = np.array([-80.0] * 6 + [50.0] * 18)      # above -90: burning pays only without wear
+DEEP_BURN_DAY = np.array([-200.0] * 6 + [50.0] * 18)  # below -90: burning pays even at k = 10
+
+
+def test_without_degradation_the_plain_lp_burns_energy_at_negative_prices():
     # Item 6 of the debt log: once full, charging and discharging together turns
     # paid-for energy into losses, which earns |p| * (1 - ETA_RT) per MWh charged.
-    c, d, _, _ = m.optimise(np.array([-80.0] * 6 + [50.0] * 18), deg_cost=0.0)
+    c, d, _ = relaxed(BURN_DAY, deg_cost=0.0)
     assert simultaneous(c, d) > 0
 
 
 def test_degradation_stops_simultaneous_charge_and_discharge_above_threshold():
     # Threshold -k * ETA_RT / (1 - ETA_RT) = -90 at k = 10, so -80 is not worth burning.
-    c, d, _, _ = m.optimise(np.array([-80.0] * 6 + [50.0] * 18), deg_cost=10.0)
+    c, d, _ = relaxed(BURN_DAY, deg_cost=10.0)
     assert simultaneous(c, d) == 0
 
 
 def test_degradation_does_not_stop_it_below_threshold():
-    # The linear cost is not a guarantee: at -200 burning still pays (needs a MILP to forbid).
-    c, d, _, _ = m.optimise(np.array([-200.0] * 6 + [50.0] * 18), deg_cost=10.0)
+    # The linear cost is not a guarantee: at -200 the plain LP still burns.
+    c, d, _ = relaxed(DEEP_BURN_DAY, deg_cost=10.0)
     assert simultaneous(c, d) > 0
+
+
+@pytest.mark.parametrize("prices, k", [(BURN_DAY, 0.0), (DEEP_BURN_DAY, 10.0)])
+def test_binary_variable_forbids_charging_and_discharging_at_once(prices, k):
+    # Where the plain LP burns energy, optimise() re-solves as a MILP: one direction per
+    # period, still feasible, and never more profitable than the relaxation it tightens.
+    c, d, s, profit = m.optimise(prices, deg_cost=k)
+    assert simultaneous(c, d) == 0
+    check_energy_balance(c, d, s, m.DT, m.DEFAULT_BATTERY.soc_0)
+    assert np.all(c <= m.DEFAULT_BATTERY.power_mw + TOL) and np.all(d <= m.DEFAULT_BATTERY.power_mw + TOL)
+    assert np.all(s >= -TOL) and np.all(s <= m.DEFAULT_BATTERY.energy_mwh + TOL)
+    assert s[-1] == pytest.approx(m.DEFAULT_BATTERY.soc_0, abs=TOL)
+    assert profit < relaxed(prices, k)[2] - 1.0
+
+
+def test_binary_variable_is_not_used_when_the_lp_already_does_one_thing_at_a_time():
+    # Identical to the plain LP on an ordinary day: the MILP is only a fallback.
+    c, d, _, profit = m.optimise(m.SAMPLE_PRICES)
+    rc, rd, rprofit = relaxed(m.SAMPLE_PRICES, m.DEGRADATION_COST)
+    np.testing.assert_allclose(c, np.round(rc, 6), atol=1e-9)
+    assert profit == pytest.approx(rprofit)
+
+
+def test_stacked_lp_also_charges_or_discharges_never_both():
+    reserve = m.Reserve(low=np.full(24, 1.0), high=np.full(24, 1.0), blocks=np.repeat(np.arange(6), 4))
+    c, d, *_ = m.optimise_stacked(DEEP_BURN_DAY, reserve, deg_cost=10.0)
+    assert simultaneous(c, d) == 0
 
 
 @pytest.mark.parametrize("soc_start", [0.0, m.DEFAULT_BATTERY.energy_mwh])

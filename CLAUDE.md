@@ -49,6 +49,7 @@ python src/finance.py                 # NPV, IRR, payback, LCOS, P(NPV > 0), res
 python src/sensitivity.py             # tornado chart and break-even capex and spread, results/
 python src/markets.py                 # GB against Spain, 2025, perfect foresight and forecast, results/
 python src/stacking.py                # arbitrage plus Dynamic Containment, revenue by source, NPV, results/
+python src/robustness.py              # P(NPV > 0) at 2024 to 2025 price levels, arbitrage only and stacked, results/
 python src/price_summary.py           # statistics for a year of GB prices
 python src/rebuild.py                 # empty results/ and rebuild every result and chart (about 1 minute)
 streamlit run app/dashboard.py        # interactive dashboard in the browser
