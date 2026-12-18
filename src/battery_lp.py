@@ -222,7 +222,8 @@ class Reserve:
           4-hour EFA blocks, so the reserved power is constant within a block.
     duration_h: hours the battery must be able to sustain its full reserved power.
     headroom: False leaves out the state-of-charge headroom rows. The LP is then a
-          relaxation (reserve competes for power only), so its profit is an upper bound.
+          relaxation (reserve competes for power only); stacking.py uses it only to
+          measure what the headroom costs.
     """
     low: np.ndarray
     high: np.ndarray
@@ -255,8 +256,8 @@ def optimise_stacked(prices: np.ndarray, reserve: Reserve, dt: float = DT,
         d_t + r_low_t  <= P      power: a full DC Low call adds r_low_t to the discharge
         c_t + r_high_t <= P      power: a full DC High call adds r_high_t to the charge
         r_t = r_{t-1}            when t and t-1 are in the same contract block
-        state-of-charge headroom (reserve_headroom(), TODO): the battery must hold
-        enough energy to deliver r_low_t, and enough empty room to absorb r_high_t, for
+        state-of-charge headroom (reserve_headroom()): the battery must hold enough
+        energy to deliver r_low_t, and enough empty room to absorb r_high_t, for
         duration_h hours, at every moment of period t.
 
     Availability is paid for being ready; the energy actually delivered when frequency
@@ -301,25 +302,43 @@ def block_rows(blocks: np.ndarray) -> np.ndarray:
 def reserve_headroom(T: int, soc_start: float, duration_h: float,
                      battery: Battery = DEFAULT_BATTERY) -> tuple[np.ndarray, np.ndarray]:
     """
-    TODO: the state-of-charge headroom for reserved power. Return (A, b) with
-    A @ x <= b, where x = [c, d, s, r_low, r_high] has 5T entries; s_t starts at index
-    2T + t, r_low_t at 3T + t and r_high_t at 4T + t.
+    State-of-charge headroom for reserved power: A @ x <= b with 4T rows, where
+    x = [c, d, s, r_low, r_high] (s_t at 2T + t, r_low_t at 3T + t, r_high_t at 4T + t).
 
-    The maths (docs/REPORT.md section 3.7 and the Stage 9 pull request explain it):
-      * Delivering r_low_t for duration_h hours takes  r_low_t * duration_h / eta_d  MWh
-        out of the store, so that much must be IN the store.
-      * Absorbing r_high_t for duration_h hours puts  eta_c * r_high_t * duration_h  MWh
-        into the store, so that much ROOM must be free below energy_mwh.
-      * Both must hold at every moment of period t. Within a period the charge moves in a
-        straight line from s_{t-1} to s_t, so it is enough to check both ends.
-      * s_{-1} is soc_start, a number, not a variable: for t = 0 that term moves to b.
+    Delivering r_low_t for duration_h hours takes r_low_t * duration_h / eta_d MWh out
+    of the store, so that much must be in it; absorbing r_high_t for duration_h hours
+    puts eta_c * r_high_t * duration_h MWh in, so that much room must be free:
 
-    Hint: four rows per period (4T rows). Write each condition with every variable on
-    the left and constants on the right, e.g.  (duration_h / eta_d) r_low_t - s_t <= 0.
-    battery.eta_c, battery.eta_d and battery.energy_mwh give the constants. The tests in
-    tests/test_battery_lp.py marked xfail check your rows; remove the marks once they pass.
+        (duration_h / eta_d) r_low_t  - s      <= 0
+        eta_c duration_h r_high_t     + s      <= energy_mwh      for s = s_{t-1} and s = s_t
+
+    Within a period the charge moves in a straight line from s_{t-1} to s_t, so its
+    lowest and highest points are the two ends: checking both covers every moment.
+    For t = 0, s_{-1} = soc_start is a number, so it moves to the right-hand side.
+    Rows: [0, T) energy at the end, [T, 2T) energy at the start, [2T, 3T) room at the
+    end, [3T, 4T) room at the start of each period.
     """
-    raise NotImplementedError("reserve_headroom is a TODO: see its docstring")
+    S, RL, RH = 2 * T, 3 * T, 4 * T
+    need_low = duration_h / battery.eta_d             # MWh drawn per MW of DC Low
+    need_high = battery.eta_c * duration_h            # MWh absorbed per MW of DC High
+    e_max = battery.energy_mwh
+    A = np.zeros((4 * T, 5 * T))
+    b = np.zeros(4 * T)
+    for t in range(T):
+        end_low, start_low, end_high, start_high = t, T + t, 2 * T + t, 3 * T + t
+        A[end_low, RL + t], A[end_low, S + t] = need_low, -1.0
+        A[start_low, RL + t] = need_low
+        A[end_high, RH + t], A[end_high, S + t] = need_high, 1.0
+        b[end_high] = e_max
+        A[start_high, RH + t] = need_high
+        if t == 0:
+            b[start_low] = soc_start                   # need_low r_low_0 <= s_{-1}
+            b[start_high] = e_max - soc_start          # need_high r_high_0 <= E - s_{-1}
+        else:
+            A[start_low, S + t - 1] = -1.0
+            A[start_high, S + t - 1] = 1.0
+            b[start_high] = e_max
+    return A, b
 
 
 # ---------------------------------------------------------------------------

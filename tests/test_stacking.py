@@ -26,15 +26,6 @@ def test_dc_only_is_feasible_with_charge_held_at_half():
     assert need_low <= b.soc_0 and need_high <= b.energy_mwh - b.soc_0
 
 
-def test_headroom_flag_matches_the_todo():
-    try:
-        m.reserve_headroom(1, 0.0, m.RESERVE_DURATION_H)
-        written = True
-    except NotImplementedError:
-        written = False
-    assert stacking.headroom_available() is written
-
-
 def test_fixed_revenue_break_even_capex_gives_zero_npv():
     a = load_assumptions()
     revenue = stacking.dc_only_revenue()

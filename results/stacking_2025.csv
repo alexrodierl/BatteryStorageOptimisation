@@ -1,12 +1,12 @@
-strategy,dc_price_factor,case,arbitrage_revenue,dc_revenue,net_revenue,npv,irr,payback_years,break_even_capex,headroom
-forecast,0.00,arbitrage only,1579016.57,0.00,1579016.57,-10396003.86,-0.02,,220.50,False
-forecast,1.00,stacked,826245.12,2376502.54,3202747.66,2735945.67,0.10,7.55,447.24,False
-forecast,0.75,stacked,1028849.93,1704370.34,2733220.27,-1061364.17,0.07,9.16,381.67,False
-forecast,0.50,stacked,1224672.97,1070598.80,2295271.77,-4603279.22,0.04,11.20,320.52,False
-perfect foresight,0.00,arbitrage only,2369244.11,0.00,2369244.11,-4005026.80,0.04,10.79,330.85,False
-perfect foresight,1.00,stacked,1880011.68,2314535.56,4194547.24,10757139.60,0.16,5.39,585.74,False
-perfect foresight,0.75,stacked,2021770.50,1651124.16,3672894.66,6538266.58,0.13,6.28,512.89,False
-perfect foresight,0.50,stacked,2149102.96,1030381.88,3179484.84,2547807.22,0.10,7.64,443.99,False
-no trading,1.00,DC only (lower bound),0.00,2813286.50,2813286.50,-413827.30,0.08,8.87,392.85,False
-no trading,0.75,DC only (lower bound),0.00,2109964.88,2109964.88,-6101951.49,0.02,12.41,294.64,False
-no trading,0.50,DC only (lower bound),0.00,1406643.25,1406643.25,-11790075.67,-0.04,,196.43,False
+strategy,dc_price_factor,case,arbitrage_revenue,dc_revenue,net_revenue,npv,irr,payback_years,break_even_capex
+forecast,0.00,arbitrage only,1579016.57,0.00,1579016.57,-10396003.86,-0.02,,220.50
+forecast,1.00,stacked,641231.35,2237413.83,2878645.17,114761.95,0.08,8.65,401.98
+forecast,0.75,stacked,817751.38,1591016.45,2408767.84,-3685378.07,0.05,10.58,336.37
+forecast,0.50,stacked,1017826.71,980031.90,1997858.61,-7008612.60,0.02,13.29,278.99
+perfect foresight,0.00,arbitrage only,2369244.11,0.00,2369244.11,-4005026.80,0.04,10.79,330.85
+perfect foresight,1.00,stacked,1586128.03,2164027.42,3750155.45,7163114.36,0.14,6.13,523.68
+perfect foresight,0.75,stacked,1760130.61,1499268.37,3259398.98,3194114.04,0.11,7.33,455.15
+perfect foresight,0.50,stacked,1989532.69,850158.15,2839690.84,-200281.79,0.08,8.78,396.54
+no trading,1.00,DC only (lower bound),0.00,2813286.50,2813286.50,-413827.30,0.08,8.87,392.85
+no trading,0.75,DC only (lower bound),0.00,2109964.88,2109964.88,-6101951.49,0.02,12.41,294.64
+no trading,0.50,DC only (lower bound),0.00,1406643.25,1406643.25,-11790075.67,-0.04,,196.43

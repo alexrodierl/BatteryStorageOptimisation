@@ -16,13 +16,11 @@ This project schedules a 50 MW / 100 MWh battery against every half-hour of real
 | Break-even average daily spread at 400 GBP/kW | **112 GBP/MWh** (forecasting), 85 GBP/MWh (perfect foresight); GB 2025 was 73 |
 | Spain, same battery, perfect foresight | spread 85 GBP/MWh, NPV **+2.3m GBP**, IRR 9.9 % |
 | Spain, planning on its own regression forecast | 88 % of perfect profit kept; NPV **−0.1m GBP**, IRR 7.9 % (break-even) |
-| GB, Dynamic Containment alone (lower bound) | 2.81m GBP a year; NPV **−0.4m GBP**, IRR 7.7 % |
-| GB, DC stacked on forecast arbitrage (provisional\*) | 3.20m GBP a year; NPV **+2.7m GBP**, IRR 10.2 %; break-even capex 447 GBP/kW |
-| Same, DC prices −25 % / −50 % | NPV −1.1m / −4.6m GBP |
+| GB, Dynamic Containment alone (floor) | 2.81m GBP a year; NPV **−0.4m GBP**, IRR 7.7 % |
+| GB, DC stacked on forecast arbitrage, state-of-charge headroom enforced | 2.88m GBP a year; NPV **+0.1m GBP**, IRR 8.1 %; break-even capex 402 GBP/kW |
+| Same, DC prices −25 % / −50 % | NPV −3.7m / −7.0m GBP |
 
-\* Without the state-of-charge headroom constraint, which is still to be written (`reserve_headroom`, a TODO): an upper bound for perfect foresight.
-
-**Answer:** arbitrage alone pays when the average gap between a day's highest and lowest price is above about 85 GBP/MWh for a perfectly informed operator, or about 110 GBP/MWh for one that forecasts, at today's capex. With a realistic forecast Spain sits at break-even and GB far below. Stacking Dynamic Containment makes a GB battery roughly break-even to modestly profitable at 2025 DC prices, but a 25 % fall in those prices, smaller than their swings since 2023, turns it negative. At 400 GBP/kW a 2-hour battery is not a robust merchant investment in either market.
+**Answer:** arbitrage alone pays when the average gap between a day's highest and lowest price is above about 85 GBP/MWh for a perfectly informed operator, or about 110 GBP/MWh for one that forecasts, at today's capex. With a realistic forecast Spain sits at break-even and GB far below. Stacking Dynamic Containment brings a GB battery to break-even at 2025 DC prices, but a 25 % fall in those prices, smaller than their swings since 2023, turns it negative. At 400 GBP/kW a 2-hour battery is not a robust merchant investment in either market.
 
 ![Break-even capex against price spread](results/break_even_2025.png)
 
@@ -91,4 +89,4 @@ Prices come from the Elexon Insights API (GB, Market Index Data, no key), OMIE d
 
 ## Main limitations
 
-Stacked results omit the state-of-charge headroom until it is written; DC delivery energy is not modelled; the Balancing Mechanism and Spain's balancing services are excluded; one year of prices; five finance inputs are guesses; the battery is assumed not to move prices. Details in the [report](docs/REPORT.md#5-limitations).
+DC delivery energy is not modelled; the Balancing Mechanism and Spain's balancing services are excluded; one year of prices; five finance inputs are guesses; the battery is assumed not to move prices. Details in the [report](docs/REPORT.md#5-limitations).

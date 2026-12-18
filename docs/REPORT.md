@@ -4,7 +4,7 @@
 
 This study asks under what market conditions a grid-scale battery earns enough from day-ahead price arbitrage to justify its capital cost. A linear programme schedules a 50 MW / 100 MWh lithium-ion battery (90 % round trip) against every half-hour of GB 2025 and every quarter-hour of Spain 2025. With perfect foresight of each day's prices the battery earns 1.86m GBP after a wear charge in GB, 34 % more than a rule-of-thumb baseline. A realistic battery must plan on a forecast. A regression forecast fitted on 2024 keeps 60 % of that profit, so perfect information is worth about 0.74m GBP a year. At an assumed capex of 400 GBP/kW (20m GBP), a 15-year life and an 8 % real discount rate, GB arbitrage alone gives an NPV of -10.4m GBP; none of 10,000 Monte Carlo revenue paths is profitable. The investment breaks even at a capex of 220 GBP/kW, or at an average daily spread (highest minus lowest price) of about 112 GBP/MWh against 73 GBP/MWh in GB 2025. Spain's solar-driven price shape, with an average daily spread of 85 GBP/MWh, gives the same battery a positive NPV (+2.3m GBP, IRR 9.9 %) under perfect foresight. The conclusion: **arbitrage pays when the average daily spread is above roughly 85 GBP/MWh for a perfectly informed operator, or 110 GBP/MWh for one that forecasts, at today's capex; GB in 2025 was below both, Spain at the first.**
 
-Stage 9 adds GB Dynamic Containment (DC), a frequency-response service paid for availability, and lets the LP split power between the two every half-hour. Planning Spain on a forecast fitted to Spanish 2024 prices keeps 88 % of the perfect-foresight profit, against 60 % in GB, and puts Spain at break-even (NPV −0.1m GBP, IRR 7.9 % against an 8 % hurdle). In GB, DC at 2025 clearing prices lifts the forecasting battery from NPV −10.4m to between −0.4m (DC alone, a strict lower bound) and +2.7m GBP (stacked, before the state-of-charge headroom constraint is enforced). That gain rests on DC prices: 25 % lower and the forecasting battery loses money even before the headroom constraint (NPV −1.1m), and 2025's DC Low price was roughly double its level of late 2023 to mid 2024. **A 2-hour GB battery at 400 GBP/kW is, at best, marginal: investable only if DC prices hold near their 2025 level, and robust to a 25 % fall in them only at a capex below about 300 GBP/kW.**
+Stage 9 adds GB Dynamic Containment (DC), a frequency-response service paid for availability, and lets the LP split power between the two every half-hour. Planning Spain on a forecast fitted to Spanish 2024 prices keeps 88 % of the perfect-foresight profit, against 60 % in GB, and puts Spain at break-even (NPV −0.1m GBP, IRR 7.9 % against an 8 % hurdle). In GB, DC at 2025 clearing prices lifts the forecasting battery from NPV −10.4m to −0.4m (DC alone) and +0.1m GBP (stacked, with the state-of-charge headroom enforced). That gain rests on DC prices: 25 % lower and the stacked forecasting battery loses 3.7m GBP, and 2025's DC Low price was roughly double its level of late 2023 to mid 2024. **A 2-hour GB battery at 400 GBP/kW is, at best, at break-even: investable only if DC prices hold near their 2025 level, and robust to a 25 % fall in them only at a capex below about 336 GBP/kW.**
 
 ## 1. Question and scope
 
@@ -81,7 +81,7 @@ subject to the arbitrage constraints and:
 
 Availability is paid for readiness; the small amount of energy actually delivered when frequency moves is not modelled. The forecasting strategy plans on the regression forecast of power prices and on yesterday's DC price for the same half-hour (persistence), and is paid the real prices of both.
 
-**Status of the headroom rows.** They are being written by the project owner (`reserve_headroom()`, marked TODO). Until they are in, the stacked figures below come from the LP *without* them. That relaxation lets reserve compete for power only. With perfect foresight its profit is an upper bound on the true stacked profit; with a forecast it is the outcome of a more aggressive plan, not strictly a bound. A strict **lower bound** that needs no new constraint is DC alone: full power reserved both ways in every block with the charge held at half (13 MWh of energy and of room are needed at τ = 0.25; 50 MWh of each are available). Every forecasting operator can achieve it.
+**What the headroom costs, and a floor.** Without the headroom rows reserve would compete for power only; enforcing them lowers perfect-foresight stacked revenue by 0.44m GBP a year (3.75m against 4.19m), because a battery holding DC Low must keep energy back and one holding DC High must keep room free, so it cannot run to empty or full in the same blocks. A simple **floor** is DC alone: full power reserved both ways in every block with the charge held at half (13 MWh of energy and of room are needed at τ = 0.25; 50 MWh of each are available). It is feasible in the stacked LP, so it is a strict lower bound on perfect-foresight stacked revenue, and any operator can achieve it without a forecast.
 
 ## 4. Results
 
@@ -199,19 +199,19 @@ The same regularity makes Spain's prices easy to forecast. The Stage 5 regressio
 
 ### 4.9 Revenue stacking in GB (Stage 9)
 
-All stacked rows are provisional (section 3.7): they omit the state-of-charge headroom, so with perfect foresight they are upper bounds. The DC-only rows are strict lower bounds.
+All stacked rows enforce the state-of-charge headroom (section 3.7).
 
 ![Revenue by source](../results/stacking_2025.png)
 
 | GB 2025, DC at 2025 prices | Arbitrage | DC | Total revenue | NPV | IRR | Break-even capex (GBP/kW) |
 |---|---:|---:|---:|---:|---:|---:|
 | Forecast, arbitrage only | 1,579,017 | 0 | 1,579,017 | −10.40m | −2.3 % | 220 |
-| Forecast, stacked (headroom not enforced) | 826,245 | 2,376,503 | 3,202,748 | +2.74m | 10.2 % | 447 |
+| Forecast, stacked | 641,231 | 2,237,414 | 2,878,645 | +0.11m | 8.1 % | 402 |
 | Perfect foresight, arbitrage only | 2,369,244 | 0 | 2,369,244 | −4.01m | 4.5 % | 331 |
-| Perfect foresight, stacked (upper bound) | 1,880,012 | 2,314,536 | 4,194,547 | +10.76m | 16.3 % | 586 |
-| DC only, no trading (lower bound) | 0 | 2,813,286 | 2,813,286 | −0.41m | 7.7 % | 393 |
+| Perfect foresight, stacked | 1,586,128 | 2,164,027 | 3,750,155 | +7.16m | 13.6 % | 524 |
+| DC only, no trading (floor) | 0 | 2,813,286 | 2,813,286 | −0.41m | 7.7 % | 393 |
 
-Three things stand out. First, DC is now the larger revenue source: stacking roughly halves the forecasting battery's arbitrage, because power held for DC cannot also trade, yet total revenue doubles. Second, for the forecasting operator, stacking adds only 0.39m GBP a year over simply holding DC all the time. Its arbitrage is planned on a forecast, so each MW moved from DC to trading is a gamble with a 60 % hit rate; DC is a certain price known a day ahead. Third, the investment turns on a few percent. DC alone, which any operator can achieve, gives an IRR of 7.7 % against an 8 % hurdle and a break-even capex of 393 GBP/kW against the assumed 400.
+Three things stand out. First, DC is now the larger revenue source: stacking cuts the forecasting battery's arbitrage by 60 %, because power and charge held for DC cannot also trade, yet total revenue rises by 82 %. Second, for the forecasting operator, stacking adds only 0.07m GBP a year over simply holding DC all the time. Its arbitrage is planned on a forecast, so each MW moved from DC to trading is a gamble with a 60 % hit rate; DC is a certain price known a day ahead. Third, the investment turns on a few percent. The stacked forecasting battery has an IRR of 8.1 % against an 8 % hurdle; DC alone gives 7.7 % and a break-even capex of 393 GBP/kW against the assumed 400.
 
 ### 4.10 If frequency response prices fall
 
@@ -219,15 +219,14 @@ DC is a small market (about 1.1 to 1.5 GW cleared per block) that new batteries 
 
 | DC prices | Forecast, stacked: NPV / IRR / BE capex | Perfect foresight, stacked: NPV / IRR | DC only (lower bound): NPV / IRR / BE capex |
 |---|---|---|---|
-| 2025 level | +2.74m / 10.2 % / 447 | +10.76m / 16.3 % | −0.41m / 7.7 % / 393 |
-| −25 % | −1.06m / 7.1 % / 382 | +6.54m / 13.2 % | −6.10m / 2.4 % / 295 |
-| −50 % | −4.60m / 3.9 % / 321 | +2.55m / 10.1 % | −11.79m / −4.1 % / 196 |
+| 2025 level | +0.11m / 8.1 % / 402 | +7.16m / 13.6 % | −0.41m / 7.7 % / 393 |
+| −25 % | −3.69m / 4.8 % / 336 | +3.19m / 10.6 % | −6.10m / 2.4 % / 295 |
+| −50 % | −7.01m / 1.5 % / 279 | −0.20m / 7.8 % | −11.79m / −4.1 % / 196 |
 
-A 25 % fall in DC prices removes the forecasting battery's positive NPV even before the headroom constraint is enforced. The −50 % case is not hypothetical: NESO's own results show DC Low averaging 1.4 to 2.0 GBP/MW/h and DC High 1.6 to 2.3 from late 2023 to mid 2024, about half of DC Low's 2025 level and three quarters of DC High's, and DC Low falling from 5.16 in the first quarter of 2025 to 2.32 a year later before recovering to about 4 in late 2026. 2025 was a good year for DC.
+A 25 % fall in DC prices turns the forecasting battery's NPV to −3.7m GBP; a 50 % fall makes even the perfectly informed battery lose money. The −50 % case is not hypothetical: NESO's own results show DC Low averaging 1.4 to 2.0 GBP/MW/h and DC High 1.6 to 2.3 from late 2023 to mid 2024, about half of DC Low's 2025 level and three quarters of DC High's, and DC Low falling from 5.16 in the first quarter of 2025 to 2.32 a year later before recovering to about 4 in late 2026. 2025 was a good year for DC.
 
 ## 5. Limitations
 
-* **Stacked results are provisional.** Until the state-of-charge headroom rows are written, stacked figures omit them (section 3.7). The DC-only lower bound does not depend on them.
 * **DC delivery energy and state-of-energy rules are not modelled.** The battery is paid for availability; the energy it moves when frequency deviates, and NESO's rules for managing state of charge around it, are ignored. The 15-minute duration (τ) is a guess.
 * **Price-taker in DC.** 50 MW is about 4 % of a DC block's cleared volume; offering it would lower the clearing price somewhat.
 * **Balancing Mechanism and capacity market excluded,** as are Spain's balancing services (aFRR and others), so Spain is arbitrage only.
@@ -246,15 +245,15 @@ A 25 % fall in DC prices removes the forecasting battery's positive NPV even bef
 5. Shorter batteries suffer least when spreads come from one daily peak; longer durations need multiple peaks or multi-day swings to pay for their energy capex.
 
 6. **Spain with a realistic forecast is at break-even** (NPV −0.14m GBP, IRR 7.9 %): its regular solar shape lets a simple forecast keep 88 % of the perfect-foresight profit.
-7. **Stacking Dynamic Containment transforms the GB case, but only at 2025 DC prices.** Holding DC alone already earns more than perfect arbitrage (2.81m GBP a year) and gives an IRR of 7.7 %. Stacking with forecast-based arbitrage reaches at most +2.7m GBP NPV (IRR 10.2 %) before the headroom constraint. A 25 % fall in DC prices turns every forecasting case negative.
+7. **Stacking Dynamic Containment transforms the GB case, but only at 2025 DC prices.** Holding DC alone already earns more than perfect arbitrage (2.81m GBP a year) and gives an IRR of 7.7 %. Stacking with forecast-based arbitrage reaches +0.1m GBP NPV (IRR 8.1 %) with the headroom enforced. A 25 % fall in DC prices turns every forecasting case negative.
 
 ### Is it investable?
 
 At the assumed 400 GBP/kW, 15-year life and 8 % real hurdle rate:
 
 * **Merchant arbitrage alone: no, anywhere.** GB loses 10.4m GBP for a forecasting operator. Spain is at break-even, so it is investable only with a slightly lower capex (below about 397 GBP/kW) or a hurdle below 7.9 %.
-* **GB with DC: marginal, and only under a specific belief about DC prices.** At 2025 DC prices the floor (DC alone) sits 0.4m GBP below zero and the provisional stacked case 2.7m GBP above it. An investor needs to believe DC prices stay near 2025 levels for 15 years, in a market whose prices halved and doubled within two years and which every new battery competes in.
-* **Where it does work:** with DC prices holding, a capex below about 393 GBP/kW (DC alone, certain) or 447 GBP/kW (stacked, provisional), or a cost of capital below 7.7 %, for example with a contracted floor such as a revenue cap-and-floor or a tolling agreement that lowers the hurdle. Without DC, GB needs capex near 220 GBP/kW or spreads 50 % wider.
+* **GB with DC: marginal, and only under a specific belief about DC prices.** At 2025 DC prices the floor (DC alone) sits 0.4m GBP below zero and the stacked forecasting case 0.1m GBP above it. An investor needs to believe DC prices stay near 2025 levels for 15 years, in a market whose prices halved and doubled within two years and which every new battery competes in.
+* **Where it does work:** with DC prices holding, a capex below about 393 GBP/kW (DC alone, certain) or 402 GBP/kW (stacked), or a cost of capital below 7.7 %, for example with a contracted floor such as a revenue cap-and-floor or a tolling agreement that lowers the hurdle. Without DC, GB needs capex near 220 GBP/kW or spreads 50 % wider.
 
 The honest one-line answer: **a 2-hour battery in 2025 was not a robust merchant investment in either market; GB's case depends on frequency-response prices that are already falling back, Spain's on capex or financing slightly better than assumed.** The result that would change this is a fall in capex. Each 10 % cut moves NPV by about 2.3m GBP, more than any revenue upside short of DC holding its 2025 price.
 

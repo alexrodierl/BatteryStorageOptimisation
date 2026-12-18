@@ -253,8 +253,6 @@ def test_stored_energy_value_falls_as_the_battery_fills():
 T_SAMPLE = len(m.SAMPLE_PRICES)
 BLOCK_PERIODS = 4                          # hourly sample day: 4-hour EFA blocks
 B = m.DEFAULT_BATTERY
-NO_HEADROOM = pytest.mark.xfail(raises=NotImplementedError, strict=True,
-                                reason="reserve_headroom is a TODO; remove this mark once it passes")
 
 
 def reserve(low: float, high: float, headroom: bool = True, T: int = T_SAMPLE) -> m.Reserve:
@@ -303,13 +301,11 @@ def test_dear_reserve_takes_all_the_power():
     assert np.allclose(c, 0.0) and np.allclose(d, 0.0)
 
 
-@NO_HEADROOM
 def test_headroom_rows_have_the_right_shape():
     A, b = m.reserve_headroom(T_SAMPLE, B.soc_0, m.RESERVE_DURATION_H, B)
     assert A.shape == (4 * T_SAMPLE, 5 * T_SAMPLE) and b.shape == (4 * T_SAMPLE,)
 
 
-@NO_HEADROOM
 @pytest.mark.parametrize("soc_start", [0.0, B.soc_0, B.energy_mwh])
 def test_reserve_always_has_energy_and_room_to_deliver(soc_start):
     # At every moment of every period (both ends of it) the store holds the energy a full
@@ -325,7 +321,6 @@ def test_reserve_always_has_energy_and_room_to_deliver(soc_start):
     check_energy_balance(c, d, s, m.DT, soc_start)
 
 
-@NO_HEADROOM
 def test_an_empty_battery_cannot_offer_dc_low_at_once():
     # Starting empty, the first period has no energy at its start, so no DC Low there,
     # however well it pays: this checks the s_{-1} = soc_start term.
@@ -333,10 +328,30 @@ def test_an_empty_battery_cannot_offer_dc_low_at_once():
     assert r_low[0] == pytest.approx(0.0, abs=TOL)
 
 
-@NO_HEADROOM
 def test_headroom_costs_something_when_it_binds():
     relaxed = m.optimise_stacked(m.SAMPLE_PRICES, reserve(8.0, 6.0, headroom=False))[-1]
     exact = m.optimise_stacked(m.SAMPLE_PRICES, m.Reserve(np.full(T_SAMPLE, 8.0), np.full(T_SAMPLE, 6.0),
                                                           np.arange(T_SAMPLE) // BLOCK_PERIODS,
                                                           duration_h=1.0))[-1]
     assert exact < relaxed - 1.0
+
+
+@pytest.mark.parametrize("soc_start", [5.0, B.soc_0, 95.0])
+def test_dear_reserve_never_exceeds_what_the_store_can_deliver(soc_start):
+    # Paid far more for availability than any spread, the LP wants all the reserve it can
+    # hold. Starting nearly empty (DC Low) or nearly full (DC High), the headroom binds:
+    # reserve may not exceed what the stored energy, or the free room, can deliver for
+    # duration_h hours, at the start or the end of any period.
+    tau = m.RESERVE_DURATION_H
+    c, d, s, r_low, r_high, _ = m.optimise_stacked(m.SAMPLE_PRICES, reserve(1e4, 1e4),
+                                                   soc_start=soc_start, soc_end=None)
+    s_before = np.concatenate([[soc_start], s[:-1]])
+    for level in (s_before, s):
+        assert np.all(r_low * tau / B.eta_d <= level + TOL)
+        assert np.all(B.eta_c * r_high * tau <= B.energy_mwh - level + TOL)
+    assert np.all(d + r_low <= B.power_mw + TOL) and np.all(c + r_high <= B.power_mw + TOL)
+    check_energy_balance(c, d, s, m.DT, soc_start)
+    if soc_start != B.soc_0:
+        # Nearly empty or nearly full, the headroom binds: the first block cannot hold
+        # full power both ways, however well reserve pays.
+        assert r_low[0] + r_high[0] < 2 * B.power_mw - 1.0

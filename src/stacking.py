@@ -17,13 +17,8 @@ Reported:
    free, 13 MWh each at 15 minutes and 50 MW).
 2. Sensitivity of NPV to DC prices falling by 25 % and 50 % (the market is saturating).
 
-If the state-of-charge headroom constraint (reserve_headroom(), TODO) is not
-written yet, the LP runs without it, and the output says so. That relaxation lets
-reserve compete for power only. With perfect foresight its profit is then an upper
-bound on the true stacked profit (a relaxed LP can only do better). With the forecast
-it is not strictly a bound: a different plan is paid the real prices, so the realised
-revenue can move either way, though in practice it will mostly fall. The DC-only case
-is a true lower bound for both, since it needs neither headroom rows nor a forecast.
+3. What the state-of-charge headroom costs: perfect-foresight stacked revenue with the
+   headroom rows (the model) against the relaxation without them.
 
 Writes results/stacking_2025.png and results/stacking_2025.csv.
 """
@@ -34,21 +29,12 @@ import numpy as np
 import pandas as pd
 
 from battery import DEFAULT_BATTERY
-from battery_lp import DT_GB, RESERVE_DURATION_H, RESULTS, reserve_headroom, reserve_revenue
+from battery_lp import DT_GB, RESULTS, reserve_revenue
 from finance import KW_PER_MW, FinanceAssumptions, capex, load_assumptions, returns
 from forecast import TEST_YEAR
 from sensitivity import STRATEGIES, Scenario, _trading, break_even_capex, reserve_history
 
 DC_PRICE_FACTORS = (1.0, 0.75, 0.5)       # x 2025 DC clearing prices; 0.75 and 0.5 = falls of 25 and 50 %
-
-
-def headroom_available() -> bool:
-    """True once reserve_headroom() (TODO) is written."""
-    try:
-        reserve_headroom(1, DEFAULT_BATTERY.soc_0, RESERVE_DURATION_H)
-    except NotImplementedError:
-        return False
-    return True
 
 
 def dc_only_revenue(factor: float = 1.0) -> float:
@@ -74,13 +60,13 @@ def fixed_revenue_break_even_capex(a: FinanceAssumptions, net_revenue: float) ->
     return scale * capex(a) / (DEFAULT_BATTERY.power_mw * KW_PER_MW)
 
 
-def case_table(headroom: bool) -> pd.DataFrame:
+def case_table() -> pd.DataFrame:
     """One row per (strategy, DC price factor) plus arbitrage alone and DC alone."""
     a = load_assumptions()
     rows = []
     for strategy in STRATEGIES:
         for factor in (0.0, *DC_PRICE_FACTORS):
-            scenario = Scenario(strategy=strategy, reserve_factor=factor, headroom=headroom)
+            scenario = Scenario(strategy=strategy, reserve_factor=factor)
             trading = _trading(scenario)
             r = returns(a, trading.net_revenue)
             rows.append({"strategy": strategy, "dc_price_factor": factor,
@@ -129,19 +115,12 @@ def plot_revenue(table: pd.DataFrame, label: str, path: Path) -> None:
 
 def main() -> None:
     """Run the stacked year, print revenue by source and the investment case; save chart and CSV."""
-    headroom = headroom_available()
-    label = "state-of-charge headroom enforced" if headroom else \
-        "PROVISIONAL: headroom not enforced, stacked figures are upper bounds"
-    if not headroom:
-        print("\n" + "!" * 88 + "\n  reserve_headroom() in battery_lp.py is a TODO: the LP runs WITHOUT the "
-              "state-of-\n  charge headroom. Stacked figures are upper bounds (strictly so for perfect "
-              "foresight);\n  the DC-only rows are true lower bounds.\n" + "!" * 88)
     a = load_assumptions()
     dc = reserve_history()
     print(f"\nGB {TEST_YEAR}, {DEFAULT_BATTERY.power_mw:.0f} MW / {DEFAULT_BATTERY.energy_mwh:.0f} MWh, "
           f"capex {capex(a) / 1e6:.1f}m GBP; DC mean clearing price: Low {dc['low'].mean():.2f}, "
-          f"High {dc['high'].mean():.2f} GBP/MW/h ({label})")
-    table = case_table(headroom)
+          f"High {dc['high'].mean():.2f} GBP/MW/h")
+    table = case_table()
     print(f"  {'strategy':<18} {'case':<22} {'DC x':>5} {'arbitrage':>11} {'DC':>11} {'total':>11} "
           f"{'NPV':>12} {'IRR':>7} {'payback':>8} {'BE capex':>9}")
     for _, r in table.iterrows():
@@ -151,9 +130,13 @@ def main() -> None:
               f"{r['arbitrage_revenue']:>11,.0f} {r['dc_revenue']:>11,.0f} {r['net_revenue']:>11,.0f} "
               f"{r['npv']:>12,.0f} {irr:>7} {payback:>8} {r['break_even_capex']:>9.0f}")
     print("  (BE capex: total capex in GBP/kW at which NPV = 0)")
-    plot_revenue(table, label, RESULTS / f"stacking_{TEST_YEAR}.png")
+    exact, relaxed = (_trading(Scenario(strategy="perfect foresight", reserve_factor=1.0, headroom=h))
+                      for h in (True, False))
+    print(f"  state-of-charge headroom costs {relaxed.net_revenue - exact.net_revenue:,.0f} GBP a year "
+          f"(perfect foresight, stacked: {exact.net_revenue:,.0f} with it, {relaxed.net_revenue:,.0f} without)")
+    plot_revenue(table, "state-of-charge headroom enforced", RESULTS / f"stacking_{TEST_YEAR}.png")
     csv = RESULTS / f"stacking_{TEST_YEAR}.csv"
-    table.assign(headroom=headroom).to_csv(csv, index=False, float_format="%.2f")
+    table.to_csv(csv, index=False, float_format="%.2f")
     print(f"Results saved to {csv}")
 
 
