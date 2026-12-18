@@ -25,6 +25,7 @@ import numpy as np
 import pandas as pd
 
 from backtest import daily_summary, schedule_year, uplift_pct
+from battery import DEFAULT_BATTERY, Battery
 from battery_lp import DEGRADATION_COST, DT_GB, RESULTS, schedule_profit
 from data import fetch_prices
 from forecast import TEST_YEAR, TRAIN_YEAR, PriceRegression, mae, naive_forecast, year
@@ -52,6 +53,7 @@ def plans(history: pd.Series) -> dict[str, pd.Series]:
 
 
 def value_of_information(prices: pd.Series, forecasts: dict[str, pd.Series],
+                         battery: Battery = DEFAULT_BATTERY,
                          ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
     """
     Annual profit of the LP planned on the real prices (perfect foresight, the first
@@ -62,12 +64,12 @@ def value_of_information(prices: pd.Series, forecasts: dict[str, pd.Series],
     plan_series = {PERFECT: None} | forecasts
     schedules, rows = {}, {}
     for name, plan in plan_series.items():
-        schedule = schedule_year(prices, "lp", plan_prices=plan)
+        schedule = schedule_year(prices, "lp", plan_prices=plan, battery=battery)
         daily = daily_summary(prices, schedule)
         schedules[name] = schedule
         rows[name] = {"mae": 0.0 if plan is None else mae(plan, prices),
                       "profit": daily["profit"].sum(), "idle_days": int(daily["idle"].sum())}
-    naive_rule = daily_summary(prices, schedule_year(prices, "naive"))["profit"].sum()
+    naive_rule = daily_summary(prices, schedule_year(prices, "naive", battery=battery))["profit"].sum()
     table = pd.DataFrame(rows).T
     perfect = table.loc[PERFECT, "profit"]
     table["gap"] = perfect - table["profit"]

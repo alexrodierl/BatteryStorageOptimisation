@@ -14,20 +14,24 @@ Requires: see requirements.txt
 
 import argparse
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 from scipy.optimize import linprog
 
+from battery import DEFAULT_BATTERY, Battery
 from data import fetch_prices, prices_for_day
 
 # ---------------------------------------------------------------------------
-# 1. Battery parameters  (a typical GB grid battery: "50 MW / 100 MWh", 2-hour)
+# 1. Battery parameters: see battery.py. These names are the reference design,
+#    kept for the command line and as defaults; models take a `battery` argument.
 # ---------------------------------------------------------------------------
-E_MAX = 100.0        # energy capacity, MWh
-P_MAX = 50.0         # max charge / discharge power, MW
-ETA_RT = 0.90        # round-trip efficiency (energy out / energy in)
-ETA_C = ETA_D = np.sqrt(ETA_RT)   # split losses equally between charging and discharging
-SOC_0 = 0.5 * E_MAX  # start the day half full, and must finish at the same level
+E_MAX = DEFAULT_BATTERY.energy_mwh     # energy capacity, MWh
+P_MAX = DEFAULT_BATTERY.power_mw       # max charge / discharge power, MW
+ETA_RT = DEFAULT_BATTERY.eta_rt        # round-trip efficiency
+ETA_C = DEFAULT_BATTERY.eta_c          # charging efficiency
+ETA_D = DEFAULT_BATTERY.eta_d          # discharging efficiency
+SOC_0 = DEFAULT_BATTERY.soc_0          # MWh: a self-contained day starts and ends here
 DT = 1.0             # default period length, hours: 1 for the sample day.
                      # Real GB data uses 0.5 (half-hours); Spain is 0.25 since Oct 2025.
 DT_GB = 0.5
@@ -70,14 +74,14 @@ def load_prices(path: str | Path) -> np.ndarray:
 # 3. The linear programme
 # ---------------------------------------------------------------------------
 def next_soc(soc_prev: float | np.ndarray, c: float | np.ndarray, d: float | np.ndarray,
-             dt: float) -> float | np.ndarray:
+             dt: float, battery: Battery = DEFAULT_BATTERY) -> float | np.ndarray:
     """
-    Energy balance for one period (MWh):  s_t = s_{t-1} + ETA_C * c_t * dt - d_t * dt / ETA_D.
+    Energy balance for one period (MWh):  s_t = s_{t-1} + eta_c * c_t * dt - d_t * dt / eta_d.
 
     optimise() writes the same equation as rows of its constraint matrix; anything that
     simulates or checks a schedule uses this function, so the rule has one definition.
     """
-    return soc_prev + ETA_C * c * dt - d * dt / ETA_D
+    return soc_prev + battery.eta_c * c * dt - d * dt / battery.eta_d
 
 
 def schedule_profit(prices: np.ndarray, c: np.ndarray, d: np.ndarray, dt: float,
@@ -87,8 +91,8 @@ def schedule_profit(prices: np.ndarray, c: np.ndarray, d: np.ndarray, dt: float,
 
 
 def optimise(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_COST,
-             soc_start: float = SOC_0, soc_end: float | None = SOC_0,
-             terminal_value: float = 0.0,
+             soc_start: float | None = None, soc_end: float | None | Literal["start"] = "start",
+             terminal_value: float = 0.0, battery: Battery = DEFAULT_BATTERY,
              ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     """
     Decision variables, stacked into one vector x of length 3T:
@@ -99,11 +103,12 @@ def optimise(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_C
     Maximise   sum_t  (p_t * (d_t - c_t) - deg_cost * d_t) * dt  +  terminal_value * s_{T-1}
                (revenue - cost - wear, plus what the charge left at the end is worth)
     subject to
-        s_t = s_{t-1} + ETA_C * c_t * dt - d_t * dt / ETA_D   with s_{-1} = soc_start
+        s_t = s_{t-1} + eta_c * c_t * dt - d_t * dt / eta_d   with s_{-1} = soc_start
         s_{T-1} = soc_end            (omitted when soc_end is None: end anywhere)
-        0 <= c_t, d_t <= P_MAX,   0 <= s_t <= E_MAX
+        0 <= c_t, d_t <= power_mw,   0 <= s_t <= energy_mwh      (from `battery`)
 
-    The defaults make one self-contained day: start and finish at SOC_0, so the day
+    The defaults make one self-contained day: start half full (soc_start None) and
+    finish where it started (soc_end "start"), so the day
     cannot sell energy it was given. The backtest passes soc_end=None and carries
     the final charge into the next day instead, with terminal_value (GBP per MWh in
     store, see stored_energy_value()) so that charge is not treated as worthless.
@@ -111,16 +116,18 @@ def optimise(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_C
     schedule but is not cash.
 
     Degradation and simultaneous charge/discharge: running c and d together in one
-    period while keeping s unchanged (d = ETA_RT * c) wastes (1 - ETA_RT) * c * dt of
-    energy, which pays when p_t < 0. Reducing c by e and d by ETA_RT * e keeps every
-    s_t the same and changes profit by  e * dt * (p_t * (1 - ETA_RT) + deg_cost * ETA_RT),
-    so whenever  p_t > -deg_cost * ETA_RT / (1 - ETA_RT)  (-90 at 10 GBP/MWh and 90 %)
+    period while keeping s unchanged (d = eta_rt * c) wastes (1 - eta_rt) * c * dt of
+    energy, which pays when p_t < 0. Reducing c by e and d by eta_rt * e keeps every
+    s_t the same and changes profit by  e * dt * (p_t * (1 - eta_rt) + deg_cost * eta_rt),
+    so whenever  p_t > -deg_cost * eta_rt / (1 - eta_rt)  (-90 at 10 GBP/MWh and 90 %)
     no optimum does both. Below that price it still can: only a binary variable (MILP)
     rules it out completely.
 
     linprog MINIMISES, so we hand it the negative of the profit.
     """
-    res = _solve(prices, dt, deg_cost, soc_start, soc_end, terminal_value)
+    start = battery.soc_0 if soc_start is None else soc_start
+    end = start if soc_end == "start" else soc_end
+    res = _solve(prices, dt, deg_cost, start, end, terminal_value, battery)
     T = len(prices)
     x = np.round(res.x, 6) + 0.0      # tidy solver noise such as -0.0 or 1e-12
     c, d, s = x[:T], x[T:2 * T], x[2 * T:]
@@ -128,7 +135,7 @@ def optimise(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_C
 
 
 def stored_energy_value(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_COST,
-                        soc: float = SOC_0) -> float:
+                        soc: float | None = None, battery: Battery = DEFAULT_BATTERY) -> float:
     """
     Marginal value of charge at the start of a day (GBP per MWh in store): dV/ds_{-1},
     where V(s_{-1}) is the best profit that day can make starting from s_{-1}.
@@ -137,17 +144,17 @@ def stored_energy_value(prices: np.ndarray, dt: float = DT, deg_cost: float = DE
     right-hand side is s_{-1}; linprog reports dCost/db and profit is -cost, so the
     value is minus that marginal. V is concave and piecewise linear in s_{-1}
     (each extra MWh is sold in a worse period or spares a worse purchase), so the
-    value depends on `soc`; mid-range is the default.
+    value depends on `soc`; mid-range (None) is the default.
 
-    Typical size: one MWh in store spares buying ETA_C^-1 MWh in the day's cheapest
-    useful period, so the value is near p_cheap / ETA_C, not the day's mean price.
+    Typical size: one MWh in store spares buying 1/eta_c MWh in the day's cheapest
+    useful period, so the value is near p_cheap / eta_c, not the day's mean price.
     """
-    res = _solve(prices, dt, deg_cost, soc, None, 0.0)
+    res = _solve(prices, dt, deg_cost, battery.soc_0 if soc is None else soc, None, 0.0, battery)
     return float(-res.eqlin.marginals[0])
 
 
 def _solve(prices: np.ndarray, dt: float, deg_cost: float, soc_start: float,
-           soc_end: float | None, terminal_value: float):
+           soc_end: float | None, terminal_value: float, battery: Battery):
     """Build and solve the LP described in optimise(); returns scipy's OptimizeResult."""
     T = len(prices)
     C, D, S = 0, T, 2 * T             # where each block starts inside x
@@ -161,10 +168,10 @@ def _solve(prices: np.ndarray, dt: float, deg_cost: float, soc_start: float,
     A_eq = np.zeros((n_rows, 3 * T))
     b_eq = np.zeros(n_rows)
     for t in range(T):
-        # s_t - s_{t-1} - ETA_C*dt*c_t + (dt/ETA_D)*d_t = 0
+        # s_t - s_{t-1} - eta_c*dt*c_t + (dt/eta_d)*d_t = 0
         A_eq[t, S + t] = 1.0
-        A_eq[t, C + t] = -ETA_C * dt
-        A_eq[t, D + t] = dt / ETA_D
+        A_eq[t, C + t] = -battery.eta_c * dt
+        A_eq[t, D + t] = dt / battery.eta_d
         if t == 0:
             b_eq[t] = soc_start        # s_{-1} is the known starting charge
         else:
@@ -173,7 +180,8 @@ def _solve(prices: np.ndarray, dt: float, deg_cost: float, soc_start: float,
         A_eq[T, S + T - 1] = 1.0       # terminal condition
         b_eq[T] = soc_end
 
-    bounds = [(0, P_MAX)] * T + [(0, P_MAX)] * T + [(0, E_MAX)] * T
+    p_max, e_max = battery.power_mw, battery.energy_mwh
+    bounds = [(0, p_max)] * T + [(0, p_max)] * T + [(0, e_max)] * T
 
     res = linprog(cost, A_eq=A_eq, b_eq=b_eq, bounds=bounds, method="highs")
     if not res.success:
@@ -185,16 +193,17 @@ def _solve(prices: np.ndarray, dt: float, deg_cost: float, soc_start: float,
 # 4. A simple rule to beat
 # ---------------------------------------------------------------------------
 def naive_schedule(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_COST,
-                   soc_start: float = SOC_0) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+                   soc_start: float | None = None, battery: Battery = DEFAULT_BATTERY,
+                   ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     """
     Rule-of-thumb baseline that uses the whole battery. Returns (c, d, s, profit) like optimise().
 
     Mark the n cheapest periods "charge" and the n dearest "discharge", with
-        n = ceil(E_MAX / (ETA_C * P_MAX * dt))     enough periods to fill from empty.
+        n = ceil(energy / (eta_c * power * dt))     enough periods to fill from empty.
     Pair the i-th cheapest with the i-th dearest and keep the pair only if storing
-    1 MWh pays after losses and wear: buying it costs p_low / ETA_C, selling returns
-    ETA_D MWh at p_high and wears the cells by deg_cost per MWh discharged, so
-        ETA_D * (p_high - deg_cost) - p_low / ETA_C > 0.
+    1 MWh pays after losses and wear: buying it costs p_low / eta_c, selling returns
+    eta_d MWh at p_high and wears the cells by deg_cost per MWh discharged, so
+        eta_d * (p_high - deg_cost) - p_low / eta_c > 0.
     Then walk through the day in order at full power, stopping when the battery is
     full or empty. If the dear periods come first it sells what it holds and refills
     later; if the cheap ones come first it fills, then sells. The rule does not look
@@ -203,23 +212,24 @@ def naive_schedule(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADA
     carries that charge into the next day.
     """
     T = len(prices)
-    n = int(np.ceil(E_MAX / (ETA_C * P_MAX * dt)))
+    b = battery
+    n = int(np.ceil(b.energy_mwh / (b.eta_c * b.power_mw * dt)))
     if 2 * n > T:
         raise ValueError(f"naive_schedule needs at least {2 * n} periods, got {T}")
     order = np.argsort(prices, kind="stable")
     low, high = order[:n], order[::-1][:n]                     # cheapest and dearest, paired
-    pays = ETA_D * (prices[high] - deg_cost) - prices[low] / ETA_C > 0
+    pays = b.eta_d * (prices[high] - deg_cost) - prices[low] / b.eta_c > 0
     charge = np.isin(np.arange(T), low[pays])
     discharge = np.isin(np.arange(T), high[pays])
 
     c, d, s = np.zeros(T), np.zeros(T), np.zeros(T)
-    soc = soc_start
+    soc = b.soc_0 if soc_start is None else soc_start
     for t in range(T):
         if charge[t]:
-            c[t] = max(0.0, min(P_MAX, (E_MAX - soc) / (ETA_C * dt)))
+            c[t] = max(0.0, min(b.power_mw, (b.energy_mwh - soc) / (b.eta_c * dt)))
         elif discharge[t]:
-            d[t] = max(0.0, min(P_MAX, soc * ETA_D / dt))
-        soc = next_soc(soc, c[t], d[t], dt)
+            d[t] = max(0.0, min(b.power_mw, soc * b.eta_d / dt))
+        soc = next_soc(soc, c[t], d[t], dt, b)
         s[t] = soc
     return c, d, s, schedule_profit(prices, c, d, dt, deg_cost)
 

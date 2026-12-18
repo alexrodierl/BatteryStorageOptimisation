@@ -1,16 +1,19 @@
 # Architecture
 
-## Current state (Stage 6: investment case)
+## Current state (Stage 7: sensitivity and the research question)
 
-Seven modules in `src/`, and investment assumptions in `config/assumptions.toml`:
+Ten modules in `src/`, and assumptions in `config/assumptions.toml`:
 
 | Module | Responsibility |
 |---|---|
-| `data.py` | Download GB Market Index Data from Elexon, clean it, cache it to `data/prices_gb.csv`, and pick out GB days (`prices_for_day`, `by_day`) |
+| `data.py` | Download GB Market Index Data from Elexon and Spanish OMIE day-ahead files, clean them, cache them (`data/prices_gb.csv`, `data/prices_es.csv`), and pick out local days (`prices_for_day`, `by_day` with a time zone) |
+| `battery.py` | The `Battery` dataclass (power, energy, efficiency) and `DEFAULT_BATTERY`, passed to every model |
 | `battery_lp.py` | The LP, the baseline, the single-day chart and the command line (parts below) |
 | `backtest.py` | Run a strategy day by day over a year, carrying state of charge (`schedule_year`), settle it at the real prices (`daily_summary`), compare the LP with the baseline (`run_backtest`) and value charge left at midnight (`next_day_value`, `end_of_day_comparison`); write `results/backtest_<year>.csv`, the monthly chart and the degradation sweep |
 | `forecast.py` | Forecast half-hourly prices from information known at the time: naive (same time last week) and an OLS regression (`PriceRegression`) for a given horizon in days; MAE and RMSE; select GB days (`between`, `year`) |
 | `finance.py` | Load investment assumptions from `config/assumptions.toml`, build cash flows (capex, fixed O&M, capacity fade, augmentation), and compute NPV, IRR, payback, LCOS and the NPV distribution over Monte Carlo revenue paths |
+| `sensitivity.py` | Tornado of NPV against six inputs, break-even capex and break-even average daily spread (volatility scaled about each day's mean), and the break-even curve |
+| `markets.py` | GB against Spain for 2025: the same battery, LP and baseline, and the investment case for each market |
 | `uncertainty.py` | Forecast-then-optimise against perfect foresight (value of perfect information) and the block-bootstrap Monte Carlo of annual profit, with its histogram |
 | `price_summary.py` | Descriptive statistics for a year of prices, including the daily spread and the count of days on which one cycle pays after wear (`ETA_RT * (p_max - k) > p_min`) |
 
@@ -18,7 +21,8 @@ Seven modules in `src/`, and investment assumptions in `config/assumptions.toml`
 
 | Part | Responsibility |
 |---|---|
-| Constants (`E_MAX`, `P_MAX`, `ETA_RT`, `SOC_0`, `DT`, `DT_GB`, `DEGRADATION_COST`) | Battery, time-step and wear parameters |
+| Constants (`E_MAX`, `P_MAX`, `ETA_RT`, `ETA_C`, `ETA_D`, `SOC_0`) | Read-only aliases of `DEFAULT_BATTERY`, for the command line and tests |
+| Constants (`DT`, `DT_GB`, `DEGRADATION_COST`) | Time-step and wear parameters |
 | `load_prices(path)` / `SAMPLE_PRICES` / `gb_day(date)` | Price input: a file, the built-in sample day, or one real GB day via `data.py` |
 | `next_soc(...)` / `schedule_profit(...)` | The energy balance and the profit accounting, defined once; the LP encodes the same two rules in its matrices |
 | `optimise(prices, dt, deg_cost, soc_start, soc_end, terminal_value)` | Solves the linear programme for any number of periods; `soc_end=None` leaves the end of day free, `terminal_value` (GBP per MWh) values the charge left at the end |
@@ -45,6 +49,9 @@ Elexon API ──> data.fetch_prices() ──> data/prices_gb.csv (cache, 2024 a
                      │                                                        └──> finance.py (+ config/
                      │                                                             assumptions.toml): NPV,
                      │                                                             IRR, LCOS, P(NPV > 0)
+                     │                                                             └──> sensitivity.py:
+                     │                                                                  tornado, break-evens
+OMIE files ──> data.fetch_prices_es() ──> data/prices_es.csv ──> markets.py: GB against Spain
                      └──> price_summary.py ──> yearly statistics
 ```
 
@@ -69,6 +76,10 @@ Elexon API ──> data.fetch_prices() ──> data/prices_gb.csv (cache, 2024 a
 - **Revenue scales with usable capacity** (fade, then restored by augmentation) instead of re-running the LP with a smaller battery each year. A 2-hour battery's arbitrage is limited by energy, so this is close, and it keeps the finance model independent of the optimiser.
 - **Real terms throughout.** Revenue and costs are in today's GBP and the discount rate is real, so inflation is not modelled.
 - **Two views of revenue risk for P(NPV > 0):** independent draws each year (bad years average out) and one draw repeated for the life (a lasting shift).
+- **One `Battery` value instead of module constants** (debt item 1). Every model takes `battery=DEFAULT_BATTERY`, so the sensitivity analysis can run 1-, 2- and 4-hour or 85 to 95 % efficient designs side by side. `optimise()` defaults to starting half full of the battery it is given (`soc_start=None`) and ending where it started (`soc_end="start"`).
+- **Volatility as a spread multiplier.** `p' = m_D + f (p - m_D)` keeps each day's mean price and shape and multiplies every daily spread by `f`. It answers "how much bigger would spreads need to be", with 2025's pattern held fixed; it is a stylised scenario, not a forecast of a future year.
+- **Break-even capex solved exactly.** NPV is linear in a common capex scale (capex, O&M as a share of capex, augmentation), so `brentq` on the scale gives the capex at NPV = 0.
+- **Spain on a 15-minute grid.** OMIE switched from hourly to quarter-hourly periods on 1 October 2025. Hourly prices are repeated four times, which is exact (the price is the same for each quarter), so one `dt = 0.25` serves the whole year. Days follow `Europe/Madrid`. Prices are converted to GBP at one assumed rate from the config.
 - **Days with missing prices are skipped, not interpolated further.** The battery idles and keeps its charge; the CSV flags the day.
 - **Perfect foresight within a day.** Valid for day-ahead trading, where prices are known before commitment.
 - **Period length `dt` is a parameter of `optimise()`.** The sample day is hourly; GB data is half-hourly. A GB day has 46, 48 or 50 periods because of clock changes, so nothing assumes a fixed `T`.
@@ -84,10 +95,7 @@ As stages in `docs/PLAN.md` are built, split `battery_lp.py` by responsibility r
 
 | Planned module | Responsibility | Stage |
 |---|---|---|
-| `src/data.py` | Done for Elexon (GB). Add OMIE (Spain) here | 3 |
-| `src/battery.py` | Battery parameters as one dataclass (replacing module constants) | 6 to 7 (debt item 1) |
 | `src/optimiser.py` | The LP and the baseline, split from `battery_lp.py` (degradation is in; multi-day runs are in `backtest.py`) | when Alex agrees (debt item 2) |
 | `src/plotting.py` | Charts, now in `battery_lp.py`, `backtest.py`, `forecast.py` and `uncertainty.py` | with `optimiser.py` |
-| `data/` | Done: cleaned price CSVs | 3 |
 
 Create each module only when its stage begins.

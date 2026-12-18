@@ -1,0 +1,19 @@
+input,low,high,npv_low,npv_high,swing,table,strategy,volatility,average_daily_spread,net_revenue,npv,break_even_capex
+capex,75% of base,125% of base,-4604422.85,-16187584.87,11583162.02,tornado,,,,,,
+duration,1 h,4 h,-7947398.75,-19510393.20,11562994.45,tornado,,,,,,
+price volatility,x0.75 spreads,x1.25 spreads,-15194972.63,-5432383.00,9762589.62,tornado,,,,,,
+round-trip efficiency,85%,95%,-12794818.17,-7653140.39,5141677.78,tornado,,,,,,
+LP wear charge,5 GBP/MWh,20 GBP/MWh,-9592920.65,-12127730.80,2534810.15,tornado,,,,,,
+discount rate,6%,10%,-9146665.28,-11429589.82,2282924.54,tornado,,,,,,
+,,,,,,break_even,forecast,0.75,54.93,985636.68,-15194972.63,137.64
+,,,,,,break_even,forecast,1.00,73.24,1579016.57,-10396003.86,220.50
+,,,,,,break_even,forecast,1.50,109.86,2800956.68,-513544.88,391.13
+,,,,,,break_even,forecast,2.00,146.48,4001881.34,9198951.29,558.83
+,,,,,,break_even,forecast,2.50,183.11,5163339.95,18592265.19,721.02
+,,,,,,break_even,forecast,3.00,219.73,6299194.40,27778505.10,879.64
+,,,,,,break_even,perfect foresight,0.75,54.93,1607699.80,-10164027.80,224.50
+,,,,,,break_even,perfect foresight,1.00,73.24,2369244.11,-4005026.80,330.85
+,,,,,,break_even,perfect foresight,1.50,109.86,3910271.91,8458058.62,546.04
+,,,,,,break_even,perfect foresight,2.00,146.48,5498561.42,21303373.82,767.83
+,,,,,,break_even,perfect foresight,2.50,183.11,7097682.14,34236286.65,991.14
+,,,,,,break_even,perfect foresight,3.00,219.73,8721870.72,47371936.15,1217.94

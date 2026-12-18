@@ -10,12 +10,12 @@ import sys
 import pandas as pd
 
 from battery_lp import DEGRADATION_COST, ETA_RT
-from data import by_day, fetch_prices
+from data import GB_TZ, by_day, fetch_prices
 
 
-def daily_spread(prices: pd.Series) -> pd.Series:
-    """Highest minus lowest price on each GB calendar day."""
-    daily = by_day(prices)
+def daily_spread(prices: pd.Series, tz: str = GB_TZ) -> pd.Series:
+    """Highest minus lowest price on each local calendar day (GB by default)."""
+    daily = by_day(prices, tz)
     return daily.max() - daily.min()
 
 
