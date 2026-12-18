@@ -5,7 +5,8 @@ import pandas as pd
 import pytest
 
 import battery_lp as m
-from backtest import equivalent_cycles, run_backtest, uplift_pct
+from backtest import (daily_summary, equivalent_cycles, next_day_value, run_backtest, schedule_year,
+                      uplift_pct)
 
 PERIODS_PER_DAY = 48   # January: London time equals UTC, so no clock change
 TOL = 1e-5
@@ -73,3 +74,56 @@ def test_lp_beats_naive_over_the_period(three_days):
 def test_uplift_and_cycles():
     assert uplift_pct(150.0, 100.0) == pytest.approx(50.0)
     assert equivalent_cycles(m.E_MAX * m.ETA_D) == pytest.approx(1.0)
+
+
+# --- planning on a forecast and valuing charge at midnight -------------------
+
+def test_planning_on_the_real_prices_is_perfect_foresight(three_days):
+    prices = series(DAY_1, DAY_2, DAY_3)
+    planned = daily_summary(prices, schedule_year(prices, "lp", plan_prices=prices))
+    assert planned["profit"].to_numpy() == pytest.approx(three_days["lp_profit"].to_numpy())
+
+
+def test_a_schedule_planned_on_a_forecast_is_feasible_and_paid_real_prices():
+    prices = series(DAY_1, DAY_2, DAY_3)
+    forecast = series(DAY_3, DAY_1, DAY_2)                 # wrong on purpose
+    schedule = schedule_year(prices, "lp", plan_prices=forecast)
+    c, d, s = (schedule[k].to_numpy() for k in ("charge_mw", "discharge_mw", "soc_mwh"))
+    assert np.all(s >= -TOL) and np.all(s <= m.E_MAX + TOL)
+    assert np.all(c <= m.P_MAX + TOL) and np.all(d <= m.P_MAX + TOL)
+    previous = np.r_[0.0, s[:-1]]                          # charge carried across midnight
+    assert np.allclose(s, m.next_soc(previous, c, d, m.DT_GB), atol=TOL)
+    daily = daily_summary(prices, schedule)
+    assert daily["profit"].sum() == pytest.approx(m.schedule_profit(prices.to_numpy(), c, d, m.DT_GB))
+    perfect = daily_summary(prices, schedule_year(prices, "lp"))["profit"].sum()
+    assert daily["profit"].sum() <= perfect + 1e-6
+
+
+def test_a_day_without_a_plan_is_idle():
+    prices = series(DAY_1, DAY_2, DAY_3)
+    plan = prices.copy()
+    plan.iloc[48 + 5] = np.nan
+    daily = daily_summary(prices, schedule_year(prices, "lp", plan_prices=plan))
+    assert list(daily["idle"]) == [False, True, False]
+    assert daily["profit"].iloc[1] == 0.0
+
+
+def test_valued_charge_is_kept_overnight():
+    prices = series(DAY_3, DAY_3)
+    high = pd.Series({pd.Timestamp("2025-01-01").date(): 500.0})
+    out = run_backtest(prices, stored_value=high)
+    assert out["lp_soc_end"].iloc[0] == pytest.approx(m.E_MAX, abs=TOL)
+    assert run_backtest(prices)["lp_soc_end"].iloc[0] == pytest.approx(0.0, abs=TOL)
+
+
+def test_next_day_value_belongs_to_the_previous_day():
+    prices = series(DAY_1, DAY_2, DAY_3)
+    values = next_day_value(prices)
+    days = [pd.Timestamp(d).date() for d in ("2024-12-31", "2025-01-01", "2025-01-02")]
+    assert list(values.index) == days
+    assert values.iloc[1] == pytest.approx(m.stored_energy_value(DAY_2, m.DT_GB))
+
+
+def test_unknown_strategy_is_refused():
+    with pytest.raises(ValueError, match="unknown strategy"):
+        schedule_year(series(DAY_3), "clever")

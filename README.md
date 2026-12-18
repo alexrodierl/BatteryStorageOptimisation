@@ -10,8 +10,10 @@ The model decides when a battery should charge and discharge against day-ahead p
 - [x] Real GB half-hourly prices from Elexon (`src/data.py`, cached in `data/prices_gb.csv`)
 - [x] Degradation cost per MWh discharged, and a full-capacity baseline that pays it too
 - [x] Year backtest for 2025, charge carried between days (`src/backtest.py`)
+- [x] Value of charge left at midnight tested (`stored_energy_value`, `end_of_day_comparison`)
+- [x] Price forecasts and the value of perfect information (`src/forecast.py`, `src/uncertainty.py`)
+- [x] Monte Carlo distribution of annual profit (`src/uncertainty.py`)
 - [ ] Spanish prices (OMIE)
-- [ ] Forecasting and Monte Carlo
 - [ ] Financial analysis and sensitivity
 
 Full plan: [docs/PLAN.md](docs/PLAN.md). Code structure: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -24,11 +26,13 @@ python src/battery_lp.py prices.csv          # one price per line
 python src/battery_lp.py --date 2025-06-21   # one real GB day
 python src/battery_lp.py --sample-days       # five chosen 2025 days, charts in results/
 python src/backtest.py                       # every 2025 day, LP against the baseline
+python src/forecast.py                       # fit forecasts on 2024, MAE on 2025
+python src/uncertainty.py                    # forecast-then-optimise and Monte Carlo, 2025
 python src/price_summary.py                  # 2025 price statistics
 python -m pytest                             # run the tests
 ```
 
-The first real-data run downloads 2025 from the Elexon Insights API (Market Index Data, no key) and saves it to `data/prices_gb.csv`; later runs read that file.
+The first real-data run downloads 2024 and 2025 from the Elexon Insights API (Market Index Data, no key) and saves it to `data/prices_gb.csv`; later runs read that file.
 
 ![Sample schedule](results/schedule_sample.png)
 
@@ -53,3 +57,50 @@ The LP is an upper bound: it has perfect foresight within each day. Its advantag
 
 ![Monthly profit](results/backtest_2025_monthly.png)
 ![Profit against degradation cost](results/backtest_2025_degradation.png)
+
+### Value of charge left at midnight
+
+Each backtest day ends with its end of day free. Charge left at midnight can be given a value: the shadow price of charge at the start of the next day (the dual value of the LP's first energy-balance row, about the next day's cheapest useful price divided by charging efficiency, not its mean price). The value must be known when the day is planned, so it comes from a two-day-ahead forecast.
+
+| Value of charge at midnight | Mean value (GBP/MWh) | LP annual profit | Uplift over naive rule |
+|---|---:|---:|---:|
+| None (used in all other results) | | 1,856,510 | 33.8 % |
+| Shadow price of a two-day-ahead forecast | 60.3 | 1,809,251 | 30.4 % |
+| Shadow price of the real next-day prices (bound, not tradable) | 67.9 | 1,878,544 | 35.4 % |
+
+Even knowing the next day exactly adds only 22,000 GBP (1.2 %). The forecast value correlates weakly with the true one (0.39), and its errors cost more than its successes earn, so it lowers profit; scaling it down does not help, and 2024 shows the same pattern. The naive rule's 82 winning days are charge it carried into the next morning: the profit moves between days but is not lost by the LP over the year.
+
+## Results: forecasts and the value of perfect information (GB 2025)
+
+Forecasts are fitted on 2024 and tested on 2025, which they never saw. A schedule for day D uses only prices up to the end of D-1.
+
+| Forecast of tomorrow's half-hourly prices | MAE (GBP/MWh) |
+|---|---:|
+| Naive: same time last week | 26.39 |
+| Regression on yesterday, last week, yesterday's mean, time of day, day of week | 18.95 |
+
+The LP then plans each day on a forecast, the schedule is carried out, and it is paid the real prices:
+
+| LP planned on | Annual profit (GBP) | Share of perfect foresight | Gap: value of perfect information |
+|---|---:|---:|---:|
+| Real prices (perfect foresight) | 1,856,510 | 100 % | 0 |
+| Regression forecast | 1,116,459 | 60.1 % | 740,051 |
+| Naive forecast | 921,135 | 49.6 % | 935,375 |
+
+The forecast runs idle on two more days (5 and 6 July, whose lags fall on the missing 28 and 29 June); those days earn 10,923 GBP under perfect foresight, so the like-for-like gap for the regression is about 729,000 GBP. A battery that must commit a schedule before prices are known keeps about 60 % of the perfect-foresight profit; the result applies to that case, not to a price-taking bid placed in the day-ahead auction.
+
+### Monte Carlo: 1,000 simulated price years
+
+A simulated year is the regression forecast plus 2025 forecast errors resampled in whole weeks (a block bootstrap). The schedule is fixed from the forecast, so only the prices it is paid change.
+
+| Annual profit, LP on regression forecast | GBP |
+|---|---:|
+| Mean | 1,060,037 |
+| 5th percentile | 917,475 |
+| 95th percentile | 1,223,287 |
+| Actual 2025 | 1,116,459 (74th percentile) |
+
+The actual year sits above the mean because the real errors favoured the schedule: in the periods the battery discharged, real prices beat the forecast by 5.50 GBP/MWh on average, against 0.91 in the periods it charged (2.28 over all periods). The regression under-forecasts the peaks the battery sells into. Resampling errors in weeks breaks that link between the error and the schedule. The spread holds 2025's price level fixed and only reshuffles errors, so it understates the risk from a change in gas prices or volatility; that belongs in the Stage 7 sensitivity analysis.
+
+![Forecasts against actual prices](results/forecast_2025_week.png)
+![Monte Carlo histogram](results/uncertainty_2025_histogram.png)

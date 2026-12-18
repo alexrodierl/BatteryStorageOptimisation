@@ -36,6 +36,8 @@ python src/battery_lp.py prices.csv   # run on a price file (one price per line)
 python src/battery_lp.py --date 2025-06-21   # run on one real GB day
 python src/battery_lp.py --sample-days       # five chosen 2025 days, charts in results/
 python src/backtest.py                # every 2025 day, LP against the baseline, results/
+python src/forecast.py                # fit forecasts on 2024, MAE on 2025, results/
+python src/uncertainty.py             # forecast-then-optimise and Monte Carlo, results/
 python src/price_summary.py           # statistics for a year of GB prices
 python -m pytest                      # run all tests
 ```
