@@ -14,6 +14,7 @@ The owner, Alex, writes significant parts of the code to learn. Where a function
 CLAUDE.md              these rules
 README.md              what the project does and how to run it
 TECHNICAL_DEBT.md      known issues worth fixing later
+MORNING_SUMMARY.md     hand-over notes for the overnight Stage 5 to 8 pull requests
 pyproject.toml         pytest configuration
 requirements.txt       runtime and test dependencies
 config/
