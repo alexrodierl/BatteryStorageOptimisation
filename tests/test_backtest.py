@@ -4,7 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import battery_lp as m
+import optimiser as m
+from battery_lp import SAMPLE_PRICES
 from backtest import (daily_summary, equivalent_cycles, next_day_value, run_backtest, schedule_year,
                       uplift_pct)
 
@@ -12,9 +13,9 @@ PERIODS_PER_DAY = 48   # January: London time equals UTC, so no clock change
 TOL = 1e-5
 
 # Day 1 ends with negative prices (worth charging into the night); day 2 opens expensive.
-DAY_1 = np.r_[np.repeat(m.SAMPLE_PRICES[:-2], 2), [-30.0] * 4]
-DAY_2 = np.r_[[150.0] * 4, np.repeat(m.SAMPLE_PRICES[2:], 2)]
-DAY_3 = np.repeat(m.SAMPLE_PRICES, 2)
+DAY_1 = np.r_[np.repeat(SAMPLE_PRICES[:-2], 2), [-30.0] * 4]
+DAY_2 = np.r_[[150.0] * 4, np.repeat(SAMPLE_PRICES[2:], 2)]
+DAY_3 = np.repeat(SAMPLE_PRICES, 2)
 
 
 def series(*day_arrays: np.ndarray) -> pd.Series:

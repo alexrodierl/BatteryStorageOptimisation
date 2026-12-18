@@ -4,12 +4,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import battery_lp as m
+import optimiser as m
+from battery_lp import SAMPLE_PRICES
 from backtest import schedule_year
 from uncertainty import (PERFECT, PERIODS_PER_DAY, block_bootstrap, simulate_profits,
                          value_of_information)
 
-DAY = np.repeat(m.SAMPLE_PRICES, 2)
+DAY = np.repeat(SAMPLE_PRICES, 2)
 
 
 def series(values: np.ndarray, start: str = "2025-01-01") -> pd.Series:

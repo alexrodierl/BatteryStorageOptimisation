@@ -38,7 +38,7 @@ Add new folders only when there is code to put in them. Planned additions (extra
 
 ```bash
 pip install -r requirements.txt
-python src/battery_lp.py              # run the model on the built-in sample day
+python src/battery_lp.py              # run the model (src/optimiser.py) on the built-in sample day
 python src/battery_lp.py prices.csv   # run on a price file (one price per line)
 python src/battery_lp.py --date 2025-06-21   # run on one real GB day
 python src/battery_lp.py --sample-days       # five chosen 2025 days, charts in results/

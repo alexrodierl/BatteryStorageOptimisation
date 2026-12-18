@@ -10,9 +10,9 @@ import sys
 import pandas as pd
 
 from battery import DEFAULT_BATTERY
-from battery_lp import DEGRADATION_COST
 from data import GB_TZ, by_day, fetch_prices
 from forecast import TEST_YEAR
+from optimiser import DEGRADATION_COST
 
 
 def daily_spread(prices: pd.Series, tz: str = GB_TZ) -> pd.Series:

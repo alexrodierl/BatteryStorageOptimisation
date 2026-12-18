@@ -4,7 +4,6 @@ Issues worth fixing but not urgent. Remove an entry when it is fixed.
 
 | # | Issue | Why it matters | Fix when |
 |---|---|---|---|
-| 2 | Charts are drawn in seven modules (`battery_lp.py`, `backtest.py`, `forecast.py`, `uncertainty.py`, `finance.py`, `sensitivity.py`, `markets.py`); two have identical `_save` helpers and the DPI is repeated. `battery_lp.py` also mixes the LP, the baseline and the command line | Duplicated chart plumbing; `battery_lp.py` keeps growing | Split into `optimiser.py` and `plotting.py` as set out in `docs/ARCHITECTURE.md`. Needs Alex's agreement first (Stage 8 audit: see that pull request for benefits and risks) |
 | 5 | `optimise()` rounds the solution to 6 decimal places to tidy solver noise | Hides tiny infeasibilities; fine for display, not ideal in the model | When results feed into finance calculations: round only when printing |
 | 11 | Lags are in elapsed (UTC) time, so in the week after a clock change "same time last week" is one local hour out | Slightly worse forecasts on two weeks a year | If forecasts are refined: build lags on local clock time, handling the 46- and 50-period days |
 | 12 | Fixed O&M (1.5 % of capex a year, excluding augmentation) is still a guess. Published values are on other bases: NREL ATB 2025 4 % including augmentation, PNNL 2022 0.43 % for routine US maintenance only | Each 0.5 percentage point moves NPV by about 0.8m GBP | Find a GB opex figure (insurance, business rates, land, network charges) on the same basis, e.g. from a developer's accounts or a Cornwall Insight or Modo cost survey |

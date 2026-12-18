@@ -4,7 +4,7 @@ Interactive dashboard: one day's schedule, and the investment case for a battery
 Run from the repository root:  streamlit run app/dashboard.py
 
 The page holds no model logic. It calls the same functions as the scripts in src/:
-the LP (battery_lp.optimise), a year of forecast-then-optimise trading
+the LP (optimiser.optimise), a year of forecast-then-optimise trading
 (sensitivity.annual_net_revenue) and the cash-flow model (finance.returns). Charts that
 take minutes to compute (Monte Carlo, tornado) are read from results/, where
 `python src/rebuild.py` writes them.
@@ -21,10 +21,11 @@ SRC = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(SRC))        # the models are scripts in src/, not an installed package
 
 from battery import DEFAULT_BATTERY, Battery                         # noqa: E402
-from battery_lp import DEGRADATION_COST, DT_GB, RESULTS, optimise, schedule_figure   # noqa: E402
 from data import prices_for_day                                      # noqa: E402
 from finance import KW_PER_MW, load_assumptions, returns                        # noqa: E402
 from forecast import TEST_YEAR                                       # noqa: E402
+from optimiser import DEGRADATION_COST, DT_GB, optimise               # noqa: E402
+from plotting import RESULTS, schedule_figure                         # noqa: E402
 from sensitivity import STRATEGIES, Scenario, annual_net_revenue, price_history   # noqa: E402
 
 # Slider ranges: (min, max, step). Defaults come from config/assumptions.toml.

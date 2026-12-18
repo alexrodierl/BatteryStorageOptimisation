@@ -21,19 +21,18 @@ Writes results/tornado_2025.png, results/break_even_2025.png and results/sensiti
 
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from pathlib import Path
 
-import numpy as np
 import pandas as pd
 from scipy.optimize import brentq
 
 from backtest import schedule_year
 from battery import DEFAULT_BATTERY, Battery
-from battery_lp import DEGRADATION_COST, RESULTS
 from data import fetch_dc_prices, fetch_prices
 from finance import (FinanceAssumptions, TradingYear, capex, cash_flows, load_assumptions, npv,
                      trading_year)
 from forecast import TEST_YEAR, lagged, local_dates, year
+from optimiser import DEGRADATION_COST
+from plotting import RESULTS, plot_break_even, plot_tornado
 from price_summary import daily_spread
 from uncertainty import plans
 
@@ -197,61 +196,6 @@ def break_even_volatility(a: FinanceAssumptions, scenario: Scenario = Scenario()
     return float(brentq(at, lo, hi, xtol=1e-3))
 
 
-# ---------------------------------------------------------------------------
-def plot_tornado(table: pd.DataFrame, base: float, title: str, path: Path) -> None:
-    """Horizontal bars from the base NPV to the low- and high-input NPVs."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    rows = table.iloc[::-1]                                   # largest swing at the top
-    y = np.arange(len(rows))
-    fig, ax = plt.subplots(figsize=(9, 4.5))
-    for i, (_, r) in enumerate(rows.iterrows()):
-        for value, label, colour in ((r["npv_low"], r["low"], "tab:blue"),
-                                     (r["npv_high"], r["high"], "tab:orange")):
-            ax.barh(i, (value - base) / 1e6, left=base / 1e6, color=colour, alpha=0.8)
-            ax.text(value / 1e6, i, f" {label} ", va="center", fontsize=7,
-                    ha="left" if value >= base else "right")
-    ax.axvline(base / 1e6, color="black", lw=1)
-    ax.axvline(0.0, color="grey", lw=1, ls="--")
-    ax.set_yticks(y, rows["input"])
-    ax.set_xlabel("NPV (GBP million, real). Blue: low input, orange: high input; "
-                  "black: base case; dashed: NPV = 0")
-    ax.set_title(title, fontsize=9)
-    _save(fig, path)
-
-
-def plot_break_even(curve: pd.DataFrame, base_capex: float, title: str, path: Path) -> None:
-    """Break-even capex against the spread factor, with the assumed capex marked."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, ax = plt.subplots(figsize=(8, 4))
-    for strategy in STRATEGIES:
-        part = curve[curve["strategy"] == strategy]
-        ax.plot(part["average_daily_spread"], part["break_even_capex"], marker="o", label=strategy)
-    ax.axhline(base_capex, color="black", ls="--", lw=1, label=f"base capex {base_capex:.0f} GBP/kW")
-    ax.axvline(curve["average_daily_spread"][curve["volatility"] == 1.0].iloc[0], color="grey",
-               lw=1, label=f"GB {TEST_YEAR} average spread")
-    ax.set_xlabel("average daily spread, max - min (GBP/MWh)")
-    ax.set_ylabel("break-even capex (GBP/kW)")
-    ax.set_title(title, fontsize=9)
-    ax.legend(frameon=False, fontsize=8)
-    _save(fig, path)
-
-
-def _save(fig, path: Path) -> None:
-    import matplotlib.pyplot as plt
-
-    fig.tight_layout()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
-    print(f"Chart saved to {path}")
-
-
 def main() -> None:
     """Tornado, break-even capex and spread for both strategies; print and save."""
     a = load_assumptions()
@@ -283,7 +227,7 @@ def main() -> None:
     curve = pd.DataFrame(rows)
     print(curve.to_string(index=False, float_format=lambda x: f"{x:,.1f}"))
     plot_break_even(curve, base_kw, f"Break-even capex against daily spread (GB {TEST_YEAR} price shape)",
-                    RESULTS / f"break_even_{TEST_YEAR}.png")
+                    RESULTS / f"break_even_{TEST_YEAR}.png", TEST_YEAR)
 
     csv = RESULTS / f"sensitivity_{TEST_YEAR}.csv"
     pd.concat([table.assign(table="tornado"), curve.assign(table="break_even")]).to_csv(

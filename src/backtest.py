@@ -31,16 +31,16 @@ Design notes
 """
 
 import sys
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from battery import DEFAULT_BATTERY, Battery
-from battery_lp import (DEGRADATION_COST, DT_GB, RESULTS, SIMULTANEOUS_TOL, Reserve, naive_schedule,
-                        optimise, optimise_stacked, schedule_profit, stored_energy_value)
 from data import GB_TZ, by_day, fetch_prices
 from forecast import TEST_YEAR, PriceRegression, year
+from optimiser import (DEGRADATION_COST, DT_GB, SIMULTANEOUS_TOL, Reserve, naive_schedule, optimise,
+                       optimise_stacked, schedule_profit, stored_energy_value)
+from plotting import RESULTS, plot_degradation_sweep, plot_monthly
 from price_summary import profitable_days
 
 SOC_START = 0.0                            # MWh at 00:00 on 1 January
@@ -199,55 +199,6 @@ def uplift_pct(lp: float, naive: float) -> float:
 def equivalent_cycles(discharged_mwh: float, battery: Battery = DEFAULT_BATTERY) -> float:
     """Full cycles: energy drawn from the store (discharged / eta_d) over its capacity."""
     return discharged_mwh / battery.eta_d / battery.energy_mwh
-
-
-# ---------------------------------------------------------------------------
-# Charts
-# ---------------------------------------------------------------------------
-def plot_monthly(daily: pd.DataFrame, title: str, path: Path) -> None:
-    """Bar chart of LP and naive profit by month."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    monthly = daily[["lp_profit", "naive_profit"]].groupby(daily.index.month).sum() / 1e3
-    x = np.arange(len(monthly))
-    fig, ax = plt.subplots(figsize=(9, 4))
-    ax.bar(x - 0.2, monthly["lp_profit"], width=0.4, label="LP (perfect foresight within each day)")
-    ax.bar(x + 0.2, monthly["naive_profit"], width=0.4, label="naive rule")
-    ax.set_xticks(x, [pd.Timestamp(2000, m, 1).strftime("%b") for m in monthly.index])
-    ax.set_ylabel("profit (GBP thousand)")
-    ax.set_title(title, fontsize=10)
-    ax.legend(frameon=False)
-    _save(fig, path)
-
-
-def plot_degradation_sweep(totals: pd.DataFrame, title: str, path: Path) -> None:
-    """LP and naive annual profit against the wear charge."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, ax = plt.subplots(figsize=(7, 4))
-    ax.plot(totals.index, totals["lp"] / 1e3, marker="o", label="LP")
-    ax.plot(totals.index, totals["naive"] / 1e3, marker="o", label="naive rule")
-    ax.set_xticks(totals.index)
-    ax.set_xlabel("degradation cost (GBP per MWh discharged)")
-    ax.set_ylabel("annual profit (GBP thousand)")
-    ax.set_ylim(bottom=0)
-    ax.set_title(title, fontsize=10)
-    ax.legend(frameon=False)
-    _save(fig, path)
-
-
-def _save(fig, path: Path) -> None:
-    import matplotlib.pyplot as plt
-
-    fig.tight_layout()
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
-    print(f"Chart saved to {path}")
 
 
 # ---------------------------------------------------------------------------

@@ -34,11 +34,10 @@ import numpy as np
 import pandas as pd
 from scipy.interpolate import RegularGridInterpolator
 
-from battery_lp import RESULTS
 from data import GB_TZ, fetch_dc_prices
-from finance import (NPV_PATHS, FinanceAssumptions, evaluate, load_assumptions, npv_distribution,
-                     plot_npv_histogram)
+from finance import NPV_PATHS, FinanceAssumptions, evaluate, load_assumptions, npv_distribution
 from forecast import TEST_YEAR, TRAIN_YEAR, local_dates, year
+from plotting import RESULTS, plot_npv_histogram
 from price_summary import daily_spread
 from sensitivity import (STRATEGIES, Scenario, _revenue, _trading, break_even_capex, break_even_volatility,
                          price_history)

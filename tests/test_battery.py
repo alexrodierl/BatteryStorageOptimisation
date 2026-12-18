@@ -5,7 +5,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-import battery_lp as m
+import optimiser as m
+from battery_lp import SAMPLE_PRICES
 from battery import DEFAULT_BATTERY, Battery
 
 TOL = 1e-5
@@ -26,7 +27,7 @@ def test_impossible_batteries_are_refused(kwargs):
 
 @pytest.mark.parametrize("battery", [Battery(50.0, 50.0, 0.9), Battery(50.0, 200.0, 0.9), Battery(20.0, 100.0, 0.8)])
 def test_lp_respects_each_designs_limits(battery):
-    prices = np.repeat(m.SAMPLE_PRICES, 2)
+    prices = np.repeat(SAMPLE_PRICES, 2)
     c, d, s, _ = m.optimise(prices, m.DT_GB, battery=battery)
     assert np.all(c <= battery.power_mw + TOL) and np.all(d <= battery.power_mw + TOL)
     assert np.all(s >= -TOL) and np.all(s <= battery.energy_mwh + TOL)
@@ -36,7 +37,7 @@ def test_lp_respects_each_designs_limits(battery):
 
 
 def test_more_energy_and_efficiency_never_earn_less():
-    prices = np.repeat(m.SAMPLE_PRICES, 2)
+    prices = np.repeat(SAMPLE_PRICES, 2)
     profit = {b: m.optimise(prices, m.DT_GB, soc_start=0.0, soc_end=None, battery=b)[3]
               for b in (Battery(50.0, 50.0, 0.9), Battery(50.0, 100.0, 0.9), Battery(50.0, 200.0, 0.9),
                         Battery(50.0, 100.0, 0.95))}
@@ -47,12 +48,12 @@ def test_more_energy_and_efficiency_never_earn_less():
 
 @pytest.mark.parametrize("battery", [Battery(50.0, 50.0, 0.9), Battery(50.0, 200.0, 0.9)])
 def test_naive_rule_respects_each_design(battery):
-    c, d, s, _ = m.naive_schedule(m.SAMPLE_PRICES, deg_cost=0.0, soc_start=0.0, battery=battery)
+    c, d, s, _ = m.naive_schedule(SAMPLE_PRICES, deg_cost=0.0, soc_start=0.0, battery=battery)
     assert np.all(s <= battery.energy_mwh + TOL) and np.all(c <= battery.power_mw)
     if battery.duration_h == 1.0:      # 4 h needs 5 pairs; the 5th does not pay on this day
         assert s.max() == pytest.approx(battery.energy_mwh)
-    assert m.naive_schedule(m.SAMPLE_PRICES, soc_start=0.0, battery=battery)[3] <= \
-        m.optimise(m.SAMPLE_PRICES, soc_start=0.0, soc_end=None, battery=battery)[3] + 1e-6
+    assert m.naive_schedule(SAMPLE_PRICES, soc_start=0.0, battery=battery)[3] <= \
+        m.optimise(SAMPLE_PRICES, soc_start=0.0, soc_end=None, battery=battery)[3] + 1e-6
 
 
 def test_stored_energy_value_uses_the_designs_efficiency():

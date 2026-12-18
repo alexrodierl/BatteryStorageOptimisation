@@ -4,7 +4,7 @@ Stage 9: revenue stacking. Day-ahead arbitrage plus GB Dynamic Containment (DC).
 Run:  python src/stacking.py     (GB 2025; DC clearing prices from NESO, cached in data/)
 
 Each half-hour the LP splits the battery's power between trading and reserved DC
-availability (optimise_stacked() in battery_lp.py), keeping enough charge, and enough
+availability (optimise_stacked() in optimiser.py), keeping enough charge, and enough
 empty room, to deliver the reserve. The year is run for both strategies (LP planned on
 the regression forecast, and perfect foresight), settled at the real prices, and fed to
 the same cash-flow model as arbitrage alone.
@@ -23,15 +23,14 @@ Reported:
 Writes results/stacking_2025.png and results/stacking_2025.csv.
 """
 
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 
 from battery import DEFAULT_BATTERY
-from battery_lp import DT_GB, RESULTS, reserve_revenue
 from finance import KW_PER_MW, FinanceAssumptions, capex, load_assumptions, returns
 from forecast import TEST_YEAR
+from optimiser import DT_GB, reserve_revenue
+from plotting import RESULTS, plot_revenue
 from sensitivity import STRATEGIES, Scenario, _trading, break_even_capex, reserve_history
 
 DC_PRICE_FACTORS = (1.0, 0.75, 0.5)       # x 2025 DC clearing prices; 0.75 and 0.5 = falls of 25 and 50 %
@@ -85,34 +84,6 @@ def case_table() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def plot_revenue(table: pd.DataFrame, label: str, path: Path) -> None:
-    """Annual revenue by source for each case, with NPV written above each bar."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    rows = table.reset_index(drop=True)
-    names = [f"{r['strategy']}\n{r['case']}" + ("" if r["dc_price_factor"] == 0 else
-                                                f"\nDC x{r['dc_price_factor']:.2f}")
-             for _, r in rows.iterrows()]
-    x = np.arange(len(rows))
-    fig, ax = plt.subplots(figsize=(12, 4.8))
-    ax.bar(x, rows["arbitrage_revenue"] / 1e6, label="day-ahead arbitrage")
-    ax.bar(x, rows["dc_revenue"] / 1e6, bottom=rows["arbitrage_revenue"] / 1e6,
-           label="Dynamic Containment availability")
-    for i, r in rows.iterrows():
-        ax.text(i, r["net_revenue"] / 1e6, f"NPV {r['npv'] / 1e6:+.1f}m", ha="center", va="bottom", fontsize=7)
-    ax.set_xticks(x, names, fontsize=6)
-    ax.set_ylabel("annual revenue (GBP million, real)")
-    ax.set_title(f"GB {TEST_YEAR}, 50 MW / 100 MWh: revenue by source ({label})", fontsize=9)
-    ax.legend(frameon=False, fontsize=8)
-    fig.tight_layout()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
-    print(f"Chart saved to {path}")
-
-
 def main() -> None:
     """Run the stacked year, print revenue by source and the investment case; save chart and CSV."""
     a = load_assumptions()
@@ -134,7 +105,8 @@ def main() -> None:
                       for h in (True, False))
     print(f"  state-of-charge headroom costs {relaxed.net_revenue - exact.net_revenue:,.0f} GBP a year "
           f"(perfect foresight, stacked: {exact.net_revenue:,.0f} with it, {relaxed.net_revenue:,.0f} without)")
-    plot_revenue(table, "state-of-charge headroom enforced", RESULTS / f"stacking_{TEST_YEAR}.png")
+    plot_revenue(table, f"GB {TEST_YEAR}, 50 MW / 100 MWh: revenue by source (state-of-charge headroom enforced)",
+                 RESULTS / f"stacking_{TEST_YEAR}.png")
     csv = RESULTS / f"stacking_{TEST_YEAR}.csv"
     table.to_csv(csv, index=False, float_format="%.2f")
     print(f"Results saved to {csv}")

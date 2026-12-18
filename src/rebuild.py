@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from battery_lp import RESULTS
+from plotting import RESULTS
 
 SRC = Path(__file__).resolve().parent
 STEPS = (                                  # script and its arguments, in run order

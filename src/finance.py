@@ -35,10 +35,11 @@ import pandas as pd
 from scipy.optimize import brentq
 
 from battery import DEFAULT_BATTERY, Battery
-from battery_lp import DEGRADATION_COST, DT_GB, RESULTS, reserve_revenue, schedule_profit
 from config import CONFIG_PATH, load_section
 from data import fetch_prices
 from forecast import TEST_YEAR, TRAIN_YEAR, year
+from optimiser import DEGRADATION_COST, DT_GB, reserve_revenue, schedule_profit
+from plotting import RESULTS, plot_npv_histogram
 from uncertainty import N_YEARS, PERFECT, plans, simulate_profits, value_of_information
 
 KW_PER_MW = 1000.0
@@ -222,28 +223,6 @@ def npv_distribution(a: FinanceAssumptions, annual_revenues: np.ndarray, persist
     factors = discount_factors(a.discount_rate, a.life)
     flows = np.stack([cash_flows(a, np.broadcast_to(row, (a.life,))) for row in draws])
     return flows @ factors
-
-
-def plot_npv_histogram(npvs: dict[str, np.ndarray], title: str, path: Path) -> None:
-    """Overlaid NPV histograms, one per view of revenue risk, with NPV = 0 marked."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, ax = plt.subplots(figsize=(8, 4))
-    for name, values in npvs.items():
-        ax.hist(values / 1e6, bins=60, alpha=0.6,
-                label=f"{name}: P(NPV > 0) = {np.mean(values > 0):.1%}")
-    ax.axvline(0.0, color="black", lw=1)
-    ax.set_xlabel("NPV (GBP million, real)")
-    ax.set_ylabel("revenue paths")
-    ax.set_title(title, fontsize=9)
-    ax.legend(frameon=False, fontsize=8)
-    fig.tight_layout()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
-    print(f"Chart saved to {path}")
 
 
 def main() -> None:

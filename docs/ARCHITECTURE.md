@@ -2,14 +2,16 @@
 
 ## Current state (Stage 10: trustworthy headline results)
 
-Fourteen modules in `src/`, a dashboard in `app/`, and every assumption in `config/assumptions.toml`:
+Sixteen modules in `src/`, a dashboard in `app/`, and every assumption in `config/assumptions.toml`:
 
 | Module | Responsibility |
 |---|---|
 | `config.py` | The one reader of `config/assumptions.toml`: checks that every entry has a value, unit, status and source, and returns the values of a section (`load_section`) |
 | `data.py` | Download GB Market Index Data from Elexon, Spanish OMIE day-ahead files and GB Dynamic Containment clearing prices from NESO (`fetch_dc_prices`, spread from EFA blocks onto half-hours by `reserve_on_grid`), clean them, cache them (`data/prices_gb.csv`, `data/prices_es.csv`, `data/prices_dc.csv`), and pick out local days (`prices_for_day`, `by_day` with a time zone), or EFA days, 23:00 to 23:00, for stacking (`efa=True`) |
 | `battery.py` | The `Battery` dataclass (power, energy, efficiency) and `DEFAULT_BATTERY`, read from `[battery]` in the config and passed to every model |
-| `battery_lp.py` | The LP (arbitrage, or arbitrage stacked with frequency response), the baseline, the single-day chart and the command line (parts below) |
+| `optimiser.py` | The LP (arbitrage, or arbitrage stacked with frequency response), its MILP fallback and the rule-based baseline (parts below). Every schedule in the project comes from here |
+| `battery_lp.py` | The command line for single days: the built-in sample day, a price file, `--date` or `--sample-days`; prints the schedule and saves its chart |
+| `plotting.py` | Every chart, drawn on a matplotlib `Figure` (no pyplot state), saved by one `_save` at one `DPI`; also `RESULTS`, the output folder. Imports no model module, so any module can draw without a cycle |
 | `backtest.py` | Run a strategy day by day over a year, carrying state of charge (`schedule_year`), settle it at the real prices (`daily_summary`), compare the LP with the baseline (`run_backtest`) and value charge left at midnight (`next_day_value`, `end_of_day_comparison`); write `results/backtest_<year>.csv`, the monthly chart and the degradation sweep |
 | `forecast.py` | Forecast prices from information known at the time: naive (same time last week) and an OLS regression (`PriceRegression`) for a given horizon in days; MAE and RMSE; select local days (`between`, `year`); the regression refitted monthly on a rolling window (`rolling_forecast`, reported for comparison). Every function takes a time zone, and the slot-of-day effects follow the data's period length, so GB half-hours and Spanish quarter-hours use one model |
 | `finance.py` | Load investment assumptions from `config/assumptions.toml`, build cash flows (capex, fixed O&M, capacity fade, augmentation), and compute NPV, IRR, payback, LCOS and the NPV distribution over Monte Carlo revenue paths |
@@ -26,12 +28,11 @@ Fourteen modules in `src/`, a dashboard in `app/`, and every assumption in `conf
 | `app/dashboard.py` | Streamlit page: sliders for the design and capex, live revenue, NPV, IRR and payback, one day's schedule, and the static charts from `results/`. Holds no model logic |
 | `.github/workflows/tests.yml` | Runs `python -m pytest` on Python 3.13 for every pull request and every push to `main` |
 
-`battery_lp.py` has these parts:
+`optimiser.py` has these parts:
 
 | Part | Responsibility |
 |---|---|
-| Constants (`DT`, `DT_GB`, `DEGRADATION_COST`) | Time steps, and the wear charge read from `[dispatch]` in the config |
-| `load_prices(path)` / `SAMPLE_PRICES` / `gb_day(date)` | Price input: a file, the built-in sample day, or one real GB day via `data.py` |
+| Constants (`DT`, `DT_GB`, `DEGRADATION_COST`, `RESERVE_DURATION_H`, `SIMULTANEOUS_TOL`) | Time steps, the wear charge and DC delivery duration read from the config, and the tolerance for simultaneous charge and discharge |
 | `next_soc(...)` / `schedule_profit(...)` | The energy balance and the profit accounting, defined once; the LP encodes the same two rules in its matrices |
 | `optimise(prices, dt, deg_cost, soc_start, soc_end, terminal_value)` | Solves the linear programme for any number of periods; `soc_end=None` leaves the end of day free, `terminal_value` (GBP per MWh) values the charge left at the end |
 | `stored_energy_value(prices, dt, deg_cost, soc)` | Shadow price of charge at the start of a day: the dual value of the first energy-balance row |
@@ -40,8 +41,6 @@ Fourteen modules in `src/`, a dashboard in `app/`, and every assumption in `conf
 | `reserve_power_rows` / `block_rows` | `d + r_low <= P`, `c + r_high <= P`; reserve constant within an EFA block |
 | `reserve_headroom(...)` | State-of-charge headroom for the reserve: four rows per period (energy and room, at both ends). `Reserve(headroom=False)` runs the relaxation without them, used only to measure their cost |
 | `naive_schedule(prices, dt, deg_cost, soc_start)` | Rule-based baseline over the whole battery: full power in the cheapest and dearest periods, in time order, stopping when full or empty. Returns a schedule like `optimise()` |
-| `report()` / `schedule_figure()` / `plot_schedule()` | Print the schedule; draw the day's chart as a `Figure` (also used by the dashboard); save it to `results/` |
-| `main()` | Command-line entry point: sample day, price file, `--date` or `--sample-days` |
 
 Data flow:
 
@@ -68,14 +67,15 @@ NESO EAC results ──> data.fetch_dc_prices() ──> data/prices_dc.csv ─�
                                                                    └──> robustness.py: level factors, NPV at 2024 to 2025 levels
                      └──> price_summary.py ──> yearly statistics
 
-config/assumptions.toml ──> config.py ──> battery.py, battery_lp.py, finance.py, markets.py
+config/assumptions.toml ──> config.py ──> battery.py, optimiser.py, finance.py, markets.py
 rebuild.py ──> every script above, in order ──> results/
 app/dashboard.py ──> optimise(), sensitivity.annual_net_revenue(), finance.returns(), results/*.png
+every script ──> plotting.py ──> results/*.png
 ```
 
 ## Key decisions
 
-- **Linear programming with `scipy.optimize.linprog` (HiGHS solver).** The problem is linear, so LP gives a guaranteed global optimum. scipy is already a dependency, so no extra solver is needed. Revisit (PuLP or cvxpy) only if the constraint matrix becomes hard to read or integer variables are needed.
+- **Linear programming with `scipy.optimize.linprog` (HiGHS solver).** The problem is linear, so LP gives a guaranteed global optimum. scipy is already a dependency, so no extra solver is needed. The one integer variable needed (no simultaneous charge and discharge) uses `scipy.optimize.milp`, also HiGHS, only on days where the LP does both. Revisit (PuLP or cvxpy) only if the constraint matrix becomes hard to read.
 - **Decision vector stacked as `[c, d, s]`, each of length T.** Keeps the constraint matrix easy to index (`C`, `D`, `S` offsets).
 - **Efficiency split equally:** `eta_c = eta_d = sqrt(eta_rt)`. A simplification; real batteries differ slightly.
 - **Terminal condition `s_{T-1} = soc_0`.** Stops the model "selling" energy it started with for free, so each day is self-contained.
@@ -116,15 +116,9 @@ app/dashboard.py ──> optimise(), sensitivity.annual_net_revenue(), finance.r
 - **Download with the standard library (`urllib`)**, not `requests`, so no new dependency. NESO's portal is a CKAN site; one SQL query per financial-year resource selects DC Low and DC High, so no client library is needed. `pandas` is now a runtime dependency for time-series handling.
 - **Streamlit for the dashboard** (the one dependency beyond the scientific stack). It turns a Python script into an interactive page with sliders and caching in about 100 lines, with no web code; the alternatives (Dash, a Flask page) need callbacks or HTML. It is only imported by `app/dashboard.py`, and its tests skip if it is missing. The dashboard reuses the models; it never re-implements one. Slow charts (Monte Carlo, tornado) are shown from `results/` instead of recomputed.
 - **Pinned dependencies** in `requirements.txt`, so `python src/rebuild.py` reproduces the committed results byte for byte (checked in a fresh virtual environment). Tested on Python 3.13; CI uses the same version.
+- **The LP, the command line and the charts are three modules** (Stage 10, debt 2). `optimiser.py` holds only the model; `battery_lp.py` keeps its name because the documented commands run it; `plotting.py` holds every chart. A plain `Figure` saves the same PNG bytes as pyplot, so the split reproduces every committed chart byte for byte.
 - **`rebuild.py` runs each script as a subprocess** rather than importing their `main()` functions, so every script runs exactly as from the command line (its own arguments and caches) and one failure stops the rebuild with the script's name.
 
 ## Planned structure
 
-As stages in `docs/PLAN.md` are built, split `battery_lp.py` by responsibility rather than letting it grow:
-
-| Planned module | Responsibility | Stage |
-|---|---|---|
-| `src/optimiser.py` | The LP and the baseline, split from `battery_lp.py` (degradation is in; multi-day runs are in `backtest.py`) | when Alex agrees (debt item 2) |
-| `src/plotting.py` | Charts, now in `battery_lp.py`, `backtest.py`, `forecast.py`, `uncertainty.py`, `finance.py`, `sensitivity.py` and `markets.py`, with one save function and one DPI (now repeated) | with `optimiser.py` |
-
-Create each module only when its stage begins.
+Nothing is planned beyond the modules above. Add a module only when a new responsibility needs one; keep model code out of `plotting.py` and charts out of the model modules.

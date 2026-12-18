@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-import battery_lp as m
+import optimiser as m
 import stacking
 from finance import KW_PER_MW, capex, load_assumptions, returns
 

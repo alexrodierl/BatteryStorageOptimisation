@@ -30,13 +30,12 @@ small error on two weeks a year and keeps the lags free of missing or repeated t
 """
 
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from battery_lp import RESULTS
 from data import EFA_DAY_OFFSET, GB_TZ, fetch_prices
+from plotting import RESULTS, plot_week
 
 TRAIN_YEAR = 2024          # fit for the operational forecasts used through all of TEST_YEAR
 TEST_YEAR = 2025
@@ -192,28 +191,6 @@ def year(series: pd.Series, y: int, tz: str = GB_TZ, efa: bool = False) -> pd.Se
 # ---------------------------------------------------------------------------
 # 3. Report
 # ---------------------------------------------------------------------------
-def plot_week(actual: pd.Series, forecasts: dict[str, pd.Series], title: str, path: Path) -> None:
-    """One week of actual prices against both forecasts."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, ax = plt.subplots(figsize=(10, 4))
-    local = actual.index.tz_convert(GB_TZ)
-    ax.plot(local, actual, color="black", lw=1.5, label="actual")
-    for name, f in forecasts.items():
-        ax.plot(local, f.reindex(actual.index), lw=1, label=name)
-    ax.set_ylabel("price (GBP/MWh)")
-    ax.set_title(title, fontsize=10)
-    ax.legend(frameon=False, ncol=3)
-    fig.autofmt_xdate()
-    fig.tight_layout()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
-    print(f"Chart saved to {path}")
-
-
 def error_table(forecasts: dict[str, pd.Series], actual: pd.Series) -> pd.DataFrame:
     """MAE and RMSE (GBP/MWh) of each forecast against the actual prices."""
     return pd.DataFrame({name: {"mae": mae(f, actual), "rmse": rmse(f, actual)}
