@@ -35,21 +35,38 @@ def _month_labels(months) -> list[str]:
 # One day (battery_lp.py, the dashboard)
 # ---------------------------------------------------------------------------
 def schedule_figure(prices: np.ndarray, c: np.ndarray, d: np.ndarray, s: np.ndarray, dt: float,
-                    title: str, soc_start: float = DEFAULT_BATTERY.soc_0) -> Figure:
-    """Prices, net discharge and state of charge for one day (a matplotlib Figure)."""
+                    title: str, soc_start: float = DEFAULT_BATTERY.soc_0,
+                    reserve: tuple[np.ndarray, np.ndarray] | None = None,
+                    band: tuple[np.ndarray, np.ndarray] | None = None,
+                    start_label: str = "local midnight") -> Figure:
+    """
+    Prices, net discharge and state of charge for one day (a matplotlib Figure).
+
+    For a stacked day, `reserve` = (r_low, r_high) in MW is drawn as DC Low above zero
+    and DC High below it, and `band` = (floor, ceiling) in MWh (optimiser.headroom_band)
+    as the range of charge the reserve allows; the state of charge must stay inside it.
+    """
     hrs = np.arange(len(prices)) * dt
     edges = np.arange(len(prices) + 1) * dt
     fig = Figure(figsize=(9, 4))
     ax1 = fig.subplots()
     ax1.stairs(prices, edges, baseline=None, color="black", label="price")
-    ax1.set_xlabel("hours elapsed since local midnight"); ax1.set_ylabel("price per MWh")
+    ax1.set_xlabel(f"hours elapsed since {start_label}"); ax1.set_ylabel("price per MWh")
     ax2 = ax1.twinx()
     ax2.bar(hrs, d - c, width=dt, align="edge", alpha=0.4, label="net discharge (MW)")
+    if band is not None:
+        floor, ceiling = band
+        ax2.stairs(ceiling, edges, baseline=floor, fill=True, color="tab:green", alpha=0.12,
+                   label="charge the reserve allows (MWh)")
+    if reserve is not None:
+        r_low, r_high = reserve
+        ax2.stairs(r_low, edges, color="tab:purple", lw=1, label="DC Low reserved (MW)")
+        ax2.stairs(-np.asarray(r_high), edges, color="tab:orange", lw=1, label="DC High reserved (MW, below 0)")
     ax2.plot(edges, np.concatenate([[soc_start], s]), color="tab:green", label="state of charge (MWh)")
     ax2.set_ylabel("MW  /  MWh")
     ax1.set_title(title, fontsize=10)
-    fig.legend(loc="upper center", ncol=3, frameon=False)
-    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    fig.legend(loc="upper center", ncol=3, frameon=False, fontsize=None if reserve is None else 8)
+    fig.tight_layout(rect=(0, 0, 1, 0.9 if reserve is None else 0.85))
     return fig
 
 

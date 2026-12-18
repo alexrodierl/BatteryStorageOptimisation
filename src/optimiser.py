@@ -296,6 +296,23 @@ def block_rows(blocks: np.ndarray) -> np.ndarray:
     return A
 
 
+def _headroom_per_mw(duration_h: float, battery: Battery) -> tuple[float, float]:
+    """MWh the store must hold per MW of DC Low, and MWh of room per MW of DC High."""
+    return duration_h / battery.eta_d, battery.eta_c * duration_h
+
+
+def headroom_band(r_low: np.ndarray, r_high: np.ndarray, duration_h: float,
+                  battery: Battery = DEFAULT_BATTERY) -> tuple[np.ndarray, np.ndarray]:
+    """
+    The state of charge each period's reserve allows (MWh), as in reserve_headroom():
+    at least (duration_h / eta_d) r_low_t, at most energy_mwh - eta_c duration_h r_high_t.
+    Returns (floor, ceiling); a schedule meets the headroom when s_{t-1} and s_t lie
+    within period t's band.
+    """
+    need_low, need_high = _headroom_per_mw(duration_h, battery)
+    return need_low * np.asarray(r_low), battery.energy_mwh - need_high * np.asarray(r_high)
+
+
 def reserve_headroom(T: int, soc_start: float, duration_h: float,
                      battery: Battery = DEFAULT_BATTERY) -> tuple[np.ndarray, np.ndarray]:
     """
@@ -316,8 +333,7 @@ def reserve_headroom(T: int, soc_start: float, duration_h: float,
     end, [3T, 4T) room at the start of each period.
     """
     S, RL, RH = 2 * T, 3 * T, 4 * T
-    need_low = duration_h / battery.eta_d             # MWh drawn per MW of DC Low
-    need_high = battery.eta_c * duration_h            # MWh absorbed per MW of DC High
+    need_low, need_high = _headroom_per_mw(duration_h, battery)
     e_max = battery.energy_mwh
     A = np.zeros((4 * T, 5 * T))
     b = np.zeros(4 * T)

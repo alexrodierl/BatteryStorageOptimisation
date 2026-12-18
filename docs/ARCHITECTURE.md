@@ -15,7 +15,7 @@ Sixteen modules in `src/`, a dashboard in `app/`, and every assumption in `confi
 | `backtest.py` | Run a strategy day by day over a year, carrying state of charge (`schedule_year`), settle it at the real prices (`daily_summary`), compare the LP with the baseline (`run_backtest`) and value charge left at midnight (`next_day_value`, `end_of_day_comparison`); write `results/backtest_<year>.csv`, the monthly chart and the degradation sweep |
 | `forecast.py` | Forecast prices from information known at the time: naive (same time last week) and an OLS regression (`PriceRegression`) for a given horizon in days; MAE and RMSE; select local days (`between`, `year`); the regression refitted monthly on a rolling window (`rolling_forecast`, reported for comparison). Every function takes a time zone, and the slot-of-day effects follow the data's period length, so GB half-hours and Spanish quarter-hours use one model |
 | `finance.py` | Load investment assumptions from `config/assumptions.toml`, build cash flows (capex, fixed O&M, capacity fade, augmentation), and compute NPV, IRR, payback, LCOS and the NPV distribution over Monte Carlo revenue paths |
-| `sensitivity.py` | A `Scenario` (design, wear charge, volatility, strategy, DC price factor, traded year) to annual trading (`annual_trading`, cached); the DC price plan (`reserve_plan`); tornado of NPV against six inputs, break-even capex and break-even average daily spread (volatility scaled about each day's mean), and the break-even curve |
+| `sensitivity.py` | A `Scenario` (design, wear charge, volatility, strategy, DC price factor, traded year) to annual trading (`annual_trading`, cached); the DC price plan (`reserve_plan`); tornado of NPV against six inputs, break-even capex and break-even average daily spread (volatility scaled about each day's mean), the break-even curve, and each input that is still a guess moved by ±25 % for every case (`guess_table`, `results/guesses_2025.csv`) |
 | `markets.py` | GB against Spain for 2025: the same battery, LP (perfect foresight and on each market's own regression forecast) and baseline, and the investment case for each market |
 | `stacking.py` | Stage 9: GB 2025 with Dynamic Containment stacked on arbitrage; revenue by source, NPV, IRR, break-even capex, the DC-only lower bound and DC prices at 75 % and 50 %; chart and CSV |
 | `robustness.py` | Stage 10: every case run on 2024 as well as 2025 (`year_table`: NPV, IRR, break-even capex and spread; `results/years.csv`), and the price-level Monte Carlo: level factors (spread and DC) from 365-day windows of 2024 to 2025, revenue re-optimised at those levels, P(NPV > 0) for arbitrage only and stacked |
@@ -25,7 +25,7 @@ Sixteen modules in `src/`, a dashboard in `app/`, and every assumption in `confi
 
 | Outside `src/` | Responsibility |
 |---|---|
-| `app/dashboard.py` | Streamlit page: sliders for the design and capex, live revenue, NPV, IRR and payback, one day's schedule, and the static charts from `results/`. Holds no model logic |
+| `app/dashboard.py` | Streamlit page: sliders for the design and capex, arbitrage only or stacked with DC, perfect foresight or forecast; live revenue (by source), NPV, IRR and payback; one day's schedule, with the reserve and its state-of-charge band when stacked; the static charts from `results/`. Holds no model logic |
 | `.github/workflows/tests.yml` | Runs `python -m pytest` on Python 3.13 for every pull request and every push to `main` |
 
 `optimiser.py` has these parts:
@@ -40,6 +40,7 @@ Sixteen modules in `src/`, a dashboard in `app/`, and every assumption in `confi
 | `Reserve` / `optimise_stacked(prices, reserve, ...)` / `reserve_revenue(...)` | One day of DC prices and rules; the stacked LP; the one availability-payment rule |
 | `reserve_power_rows` / `block_rows` | `d + r_low <= P`, `c + r_high <= P`; reserve constant within an EFA block |
 | `reserve_headroom(...)` | State-of-charge headroom for the reserve: four rows per period (energy and room, at both ends). `Reserve(headroom=False)` runs the relaxation without them, used only to measure their cost |
+| `headroom_band(r_low, r_high, ...)` | The lowest and highest state of charge a reserve allows, from the same per-MW energy and room as `reserve_headroom`; used to draw the band in the dashboard |
 | `naive_schedule(prices, dt, deg_cost, soc_start)` | Rule-based baseline over the whole battery: full power in the cheapest and dearest periods, in time order, stopping when full or empty. Returns a schedule like `optimise()` |
 
 Data flow:
@@ -69,7 +70,7 @@ NESO EAC results ──> data.fetch_dc_prices() ──> data/prices_dc.csv ─�
 
 config/assumptions.toml ──> config.py ──> battery.py, optimiser.py, finance.py, markets.py
 rebuild.py ──> every script above, in order ──> results/
-app/dashboard.py ──> optimise(), sensitivity.annual_net_revenue(), finance.returns(), results/*.png
+app/dashboard.py ──> optimise(), optimise_stacked(), headroom_band(), sensitivity.annual_trading(), finance.returns(), results/*.png
 every script ──> plotting.py ──> results/*.png
 ```
 

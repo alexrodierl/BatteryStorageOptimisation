@@ -389,3 +389,15 @@ def test_dear_reserve_never_exceeds_what_the_store_can_deliver(soc_start):
         # Nearly empty or nearly full, the headroom binds: the first block cannot hold
         # full power both ways, however well reserve pays.
         assert r_low[0] + r_high[0] < 2 * B.power_mw - 1.0
+
+
+def test_headroom_band_holds_the_stacked_schedule_at_both_ends_of_every_period():
+    prices = np.repeat(SAMPLE_PRICES, 2)
+    reserve = m.Reserve(low=np.full(48, 8.0), high=np.full(48, 6.0), blocks=np.repeat(np.arange(6), 8))
+    b = m.DEFAULT_BATTERY
+    c, d, s, r_low, r_high, _ = m.optimise_stacked(prices, reserve, dt=m.DT_GB)
+    floor, ceiling = m.headroom_band(r_low, r_high, reserve.duration_h, b)
+    previous = np.concatenate([[b.soc_0], s[:-1]])
+    for ends in (previous, s):
+        assert np.all(ends >= floor - TOL) and np.all(ends <= ceiling + TOL)
+    assert np.any(np.isclose(np.minimum(s - floor, ceiling - s), 0.0, atol=1e-4))   # it binds somewhere

@@ -111,3 +111,16 @@ def test_scenario_year_trades_that_year_on_a_forecast_fitted_the_year_before():
     assert revenue[2025] > 1.9 * revenue[2024] > 0
     forecast = sens.annual_net_revenue(sens.Scenario(year=2024), history)
     assert 0 < forecast <= revenue[2024] + 1e-6
+
+
+def test_guess_table_moves_each_guess_both_ways(stub_revenue):
+    a = load_assumptions()
+    table = sens.guess_table(a)
+    assert set(table["input"]) == {"fixed O&M", "round-trip losses", "design size (power and energy)",
+                                   "energy at fixed power"}
+    assert len(table) == 4 * len(sens.CASES) * len(sens.STRATEGIES)
+    om = table[table["input"] == "fixed O&M"].iloc[0]
+    assert om["npv_low"] > om["npv_base"] > om["npv_high"]          # cheaper upkeep, higher NPV
+    # Stubbed revenue ignores the design, so a bigger battery only adds capex.
+    size = table[table["input"] == "design size (power and energy)"].iloc[0]
+    assert size["npv_low"] > size["npv_base"] > size["npv_high"]

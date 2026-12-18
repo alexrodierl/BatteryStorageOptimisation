@@ -52,7 +52,7 @@ python src/markets.py                 # GB against Spain, 2025, perfect foresigh
 python src/stacking.py                # arbitrage plus Dynamic Containment, revenue by source, NPV, results/
 python src/robustness.py              # 2024 against 2025, and P(NPV > 0) at 2024 to 2025 price levels, results/
 python src/price_summary.py           # statistics for a year of GB prices
-python src/rebuild.py                 # empty results/ and rebuild every result and chart (about 1 minute)
+python src/rebuild.py                 # empty results/ and rebuild every result and chart (about 4 minutes)
 streamlit run app/dashboard.py        # interactive dashboard in the browser
 python -m pytest                      # run all tests
 ```

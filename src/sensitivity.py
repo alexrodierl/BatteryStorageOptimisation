@@ -16,7 +16,13 @@ Run:  python src/sensitivity.py     (GB 2025, revenue from the LP planned on the
    (max - min) by f. The break-even f* solves NPV(f) = 0 and gives the break-even
    average daily spread f* x (2025 average spread).
 
-Writes results/tornado_2025.png, results/break_even_2025.png and results/sensitivity_2025.csv.
+3. The inputs that are still guesses (status "guess" in config/assumptions.toml), each
+   moved by GUESS_CHANGE either way, for arbitrage only and stacked, both strategies.
+   A round-trip efficiency 25 % higher than 90 % is impossible, so for efficiency the
+   change is applied to the losses (1 - eta_rt) instead.
+
+Writes results/tornado_2025.png, results/break_even_2025.png, results/sensitivity_2025.csv
+and results/guesses_2025.csv.
 """
 
 from dataclasses import dataclass, replace
@@ -45,6 +51,8 @@ DURATIONS_H = (1.0, 4.0)                 # hours at the base power
 VOLATILITY_RANGE = (0.75, 1.25)          # x every daily spread
 VOLATILITY_GRID = (0.75, 1.0, 1.5, 2.0, 2.5, 3.0)
 VOLATILITY_SEARCH = (0.25, 6.0)          # bracket for the break-even spread factor
+GUESS_CHANGE = 0.25                      # +/- fraction applied to each input that is still a guess
+CASES = {"arbitrage only": 0.0, "stacked": 1.0}   # reserve_factor of each revenue case
 
 
 @dataclass(frozen=True)
@@ -172,6 +180,35 @@ def tornado(a: FinanceAssumptions) -> pd.DataFrame:
     return out.sort_values("swing", ascending=False).reset_index(drop=True)
 
 
+def guess_table(a: FinanceAssumptions, change: float = GUESS_CHANGE) -> pd.DataFrame:
+    """
+    NPV with each input that is still a guess moved by -change and +change, for every
+    revenue case and strategy. Fixed O&M changes the cash flows only; the design and
+    efficiency change the schedule, so the LP is re-run. Design size moves power and
+    energy together (same duration); energy alone moves the duration.
+    """
+    b = DEFAULT_BATTERY
+    variants = {
+        "fixed O&M": lambda f: (replace(a, fixed_om=a.fixed_om * f), b),
+        "round-trip losses": lambda f: (a, replace(b, eta_rt=1.0 - (1.0 - b.eta_rt) * f)),
+        "design size (power and energy)": lambda f: (a, replace(b, power_mw=b.power_mw * f,
+                                                                 energy_mwh=b.energy_mwh * f)),
+        "energy at fixed power": lambda f: (a, replace(b, energy_mwh=b.energy_mwh * f)),
+    }
+    rows = []
+    for name, vary in variants.items():
+        for case, factor in CASES.items():
+            for strategy in STRATEGIES:
+                base = Scenario(strategy=strategy, reserve_factor=factor)
+                npvs = []
+                for f in (1.0 - change, 1.0 + change):
+                    a_f, b_f = vary(f)
+                    npvs.append(project_npv(a_f, replace(base, battery=b_f)))
+                rows.append({"input": name, "case": case, "strategy": strategy,
+                             "npv_base": project_npv(a, base), "npv_low": npvs[0], "npv_high": npvs[1]})
+    return pd.DataFrame(rows)
+
+
 def break_even_capex(a: FinanceAssumptions, scenario: Scenario = Scenario()) -> float:
     """Total capex per kW at which NPV = 0 (energy and power parts scaled together)."""
     def at(scale: float) -> float:
@@ -228,6 +265,16 @@ def main() -> None:
     print(curve.to_string(index=False, float_format=lambda x: f"{x:,.1f}"))
     plot_break_even(curve, base_kw, f"Break-even capex against daily spread (GB {TEST_YEAR} price shape)",
                     RESULTS / f"break_even_{TEST_YEAR}.png", TEST_YEAR)
+
+    guesses = guess_table(a)
+    print(f"\nInputs that are still guesses, each moved by {GUESS_CHANGE:.0%} (NPV, GBP; "
+          "efficiency: the losses 1 - eta_rt moved)")
+    print(f"  {'input':<32} {'case':<16} {'strategy':<18} {'-' + format(GUESS_CHANGE, '.0%'):>12} "
+          f"{'base':>12} {'+' + format(GUESS_CHANGE, '.0%'):>12}")
+    for _, r in guesses.iterrows():
+        print(f"  {r['input']:<32} {r['case']:<16} {r['strategy']:<18} {r['npv_low']:>12,.0f} "
+              f"{r['npv_base']:>12,.0f} {r['npv_high']:>12,.0f}")
+    guesses.to_csv(RESULTS / f"guesses_{TEST_YEAR}.csv", index=False, float_format="%.2f")
 
     csv = RESULTS / f"sensitivity_{TEST_YEAR}.csv"
     pd.concat([table.assign(table="tornado"), curve.assign(table="break_even")]).to_csv(

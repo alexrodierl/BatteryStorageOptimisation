@@ -54,3 +54,14 @@ def test_every_chart_is_written(tmp_path, name):
     }
     draw[name]()
     assert saved(path)
+
+
+def test_stacked_day_draws_reserve_and_band(tmp_path):
+    n = 4
+    fig = plotting.schedule_figure(np.arange(n, dtype=float), np.zeros(n), np.zeros(n), np.full(n, 50.0), 0.5,
+                                   "t", reserve=(np.full(n, 10.0), np.full(n, 5.0)),
+                                   band=(np.full(n, 3.0), np.full(n, 97.0)), start_label="23:00")
+    labels = [t.get_text() for t in fig.legends[0].get_texts()]
+    assert "DC Low reserved (MW)" in labels and "charge the reserve allows (MWh)" in labels
+    plotting._save(fig, tmp_path / "day.png")
+    assert saved(tmp_path / "day.png")

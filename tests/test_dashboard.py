@@ -57,3 +57,19 @@ def test_a_day_with_missing_prices_warns_instead_of_failing(app):
     app.date_input[0].set_value("2025-06-28").run()
     assert not app.exception
     assert "missing half-hours" in app.warning[0].value
+
+
+def test_stacked_case_reproduces_the_stacked_finance_and_draws_the_headroom(app):
+    from finance import load_assumptions, returns
+    from sensitivity import Scenario, annual_net_revenue
+    a = load_assumptions()
+    capex = next(s for s in app.slider if s.label.startswith("Energy capex"))
+    capex.set_value(a.capex_energy)                  # an earlier test moved it
+    app.date_input[0].set_value("2025-06-21").run()
+    revenue = next(r for r in app.radio if r.label == "Revenue")
+    revenue.set_value("arbitrage + Dynamic Containment").run()
+    assert not app.exception
+    r = returns(a, annual_net_revenue(Scenario(reserve_factor=1.0)))
+    assert millions(metrics(app)["NPV"]) == pytest.approx(r["npv"] / 1e6, abs=0.005)
+    assert any("the state of charge the reserve allows" in c.value for c in app.caption)
+    assert any("DC availability" in c.value for c in app.caption)
