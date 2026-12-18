@@ -6,7 +6,8 @@ Run:  python src/finance.py     (2025 revenue from the Stage 5 forecast strategy
 Cash flows, in real GBP (no inflation; the discount rate is real):
     year 0:            -capex,   capex = capex_energy * E + capex_power * P
     years 1 .. life:   revenue_y - fixed_om - augmentation_y
-where revenue_y = net trading revenue * capacity_y. capacity_y is the usable share of
+where revenue_y = net revenue * capacity_y, and net revenue is arbitrage (sales -
+purchases) plus any frequency-response availability payments (TradingYear). capacity_y is the usable share of
 nameplate energy at the start of year y: it fades by capacity_fade a year and is
 restored to 1 by augmentation, which costs augmentation_cost * capex_energy per kWh
 restored. Revenue scales with capacity because a 2-hour battery's arbitrage is limited
@@ -34,7 +35,7 @@ import pandas as pd
 from scipy.optimize import brentq
 
 from battery import DEFAULT_BATTERY, Battery
-from battery_lp import DEGRADATION_COST, DT_GB, RESULTS, schedule_profit
+from battery_lp import DEGRADATION_COST, DT_GB, RESULTS, reserve_revenue, schedule_profit
 from config import CONFIG_PATH, load_section
 from data import fetch_prices
 from forecast import TEST_YEAR, TRAIN_YEAR, year
@@ -67,27 +68,44 @@ def load_assumptions(path: Path = CONFIG_PATH) -> FinanceAssumptions:
 
 @dataclass(frozen=True)
 class TradingYear:
-    """One year of trading: money and energy across the meter."""
+    """One year of trading: money and energy across the meter, and reserve payments."""
     sales: float                 # GBP received for energy discharged
     purchases: float             # GBP paid for energy charged
     discharged_mwh: float
     charged_mwh: float
+    reserve_revenue: float = 0.0  # GBP of frequency-response availability payments
 
     @property
-    def net_revenue(self) -> float:
+    def arbitrage_revenue(self) -> float:
         """Sales minus purchases, before the LP's wear charge."""
         return self.sales - self.purchases
 
+    @property
+    def net_revenue(self) -> float:
+        """Arbitrage plus availability payments: the revenue the cash flows use."""
+        return self.arbitrage_revenue + self.reserve_revenue
 
-def trading_year(prices: pd.Series, schedule: pd.DataFrame, dt: float = DT_GB) -> TradingYear:
-    """Split a settled schedule into sales and purchases, using schedule_profit() for both."""
+
+def trading_year(prices: pd.Series, schedule: pd.DataFrame, dt: float = DT_GB,
+                 reserve_prices: pd.DataFrame | None = None) -> TradingYear:
+    """
+    Settle a schedule: sales and purchases with schedule_profit(), and, if
+    reserve_prices (columns "low", "high" in GBP per MW per hour) are given, the
+    availability payments for its reserved power with reserve_revenue().
+    """
     p = prices.reindex(schedule.index).fillna(0.0).to_numpy()    # idle periods trade nothing
     c = schedule["charge_mw"].to_numpy()
     d = schedule["discharge_mw"].to_numpy()
     zero = np.zeros_like(c)
+    reserve = 0.0
+    if reserve_prices is not None:
+        paid = reserve_prices.reindex(schedule.index).fillna(0.0)
+        reserve = (reserve_revenue(paid["low"].to_numpy(), schedule["reserve_low_mw"].to_numpy(), dt)
+                   + reserve_revenue(paid["high"].to_numpy(), schedule["reserve_high_mw"].to_numpy(), dt))
     return TradingYear(sales=schedule_profit(p, zero, d, dt, deg_cost=0.0),
                        purchases=-schedule_profit(p, c, zero, dt, deg_cost=0.0),
-                       discharged_mwh=float(d.sum() * dt), charged_mwh=float(c.sum() * dt))
+                       discharged_mwh=float(d.sum() * dt), charged_mwh=float(c.sum() * dt),
+                       reserve_revenue=reserve)
 
 
 # ---------------------------------------------------------------------------

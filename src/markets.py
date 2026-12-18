@@ -8,9 +8,10 @@ data.py puts the whole year on a 15-minute grid (hourly prices repeated, which i
 exact), so the LP runs with dt = 0.25 h on every Spanish day. Spanish prices are
 converted to GBP at one fixed rate (config/assumptions.toml, markets.eur_to_gbp).
 
-Both markets use the perfect-foresight LP (each day's prices known when it is
-planned), which is the like-for-like comparison: the forecast model of Stage 5 is
-fitted to GB half-hours and is not used for Spain.
+Each market is run two ways: the perfect-foresight LP (each day's prices known
+when it is planned) and the LP planned on the Stage 5 regression forecast, fitted on
+the market's own TRAIN_YEAR prices and paid the real prices (Stage 9). forecast.py
+takes the time zone and period length, so Spain uses the same model on quarter-hours.
 
 Writes results/markets_2025.png.
 """
@@ -27,8 +28,9 @@ from battery_lp import DT_GB, RESULTS
 from config import CONFIG_PATH, load_section
 from data import ES_TZ, GB_TZ, fetch_prices, fetch_prices_es
 from finance import capex, evaluate, load_assumptions, trading_year
-from forecast import TEST_YEAR
+from forecast import TEST_YEAR, TRAIN_YEAR, mae, year
 from price_summary import daily_spread
+from uncertainty import plans
 
 YEAR = TEST_YEAR
 DT_ES = 0.25           # hours: Spain's grid in data.py
@@ -38,9 +40,14 @@ DT_ES = 0.25           # hours: Spain's grid in data.py
 class Market:
     """One market's prices with the period length and time zone needed to trade them."""
     name: str
-    prices: pd.Series  # GBP/MWh, UTC index
-    dt: float          # hours per period
-    tz: str            # local time zone that defines a day
+    history: pd.Series  # GBP/MWh, UTC index: TRAIN_YEAR (to fit the forecast) and YEAR
+    dt: float           # hours per period
+    tz: str             # local time zone that defines a day
+
+    @property
+    def prices(self) -> pd.Series:
+        """The traded year, YEAR."""
+        return year(self.history, YEAR, self.tz)
 
 
 def eur_to_gbp(path: Path = CONFIG_PATH) -> float:
@@ -49,29 +56,43 @@ def eur_to_gbp(path: Path = CONFIG_PATH) -> float:
 
 
 def markets(y: int = YEAR) -> list[Market]:
-    """GB and Spain prices for one year, both in GBP/MWh."""
-    start, end = f"{y}-01-01", f"{y + 1}-01-01"
+    """GB and Spain prices for TRAIN_YEAR to y, both in GBP/MWh."""
+    start, end = f"{TRAIN_YEAR}-01-01", f"{y + 1}-01-01"
     gb = fetch_prices(pd.Timestamp(start, tz=GB_TZ), pd.Timestamp(end, tz=GB_TZ))
     es = fetch_prices_es(start, end) * eur_to_gbp()
     return [Market("GB", gb, DT_GB, GB_TZ), Market("Spain", es, DT_ES, ES_TZ)]
 
 
 def compare(market: Market) -> dict[str, float]:
-    """One year of the LP and the naive rule in one market, and the investment case."""
-    lp = schedule_year(market.prices, "lp", dt=market.dt, tz=market.tz)
-    naive = schedule_year(market.prices, "naive", dt=market.dt, tz=market.tz)
-    lp_daily = daily_summary(market.prices, lp, dt=market.dt)
-    naive_daily = daily_summary(market.prices, naive, dt=market.dt)
-    trading = trading_year(market.prices, lp, market.dt)
-    finance = evaluate(load_assumptions(), trading)
-    return {"mean_price": market.prices.mean(),
-            "average_daily_spread": daily_spread(market.prices, market.tz).mean(),
+    """
+    One year in one market: the LP with perfect foresight, the LP planned on the
+    regression forecast (settled at real prices), the naive rule, and the investment
+    case for both LPs. Keys ending _forecast are the forecast strategy.
+    """
+    a = load_assumptions()
+    prices = market.prices
+    forecast = plans(market.history, market.tz)["regression forecast"]
+    lp = schedule_year(prices, "lp", dt=market.dt, tz=market.tz)
+    lp_forecast = schedule_year(prices, "lp", dt=market.dt, tz=market.tz, plan_prices=forecast)
+    naive = schedule_year(prices, "naive", dt=market.dt, tz=market.tz)
+    lp_daily = daily_summary(prices, lp, dt=market.dt)
+    forecast_daily = daily_summary(prices, lp_forecast, dt=market.dt)
+    naive_daily = daily_summary(prices, naive, dt=market.dt)
+    finance = evaluate(a, trading_year(prices, lp, market.dt))
+    finance_forecast = evaluate(a, trading_year(prices, lp_forecast, market.dt))
+    return {"mean_price": prices.mean(),
+            "average_daily_spread": daily_spread(prices, market.tz).mean(),
             "lp_profit": lp_daily["profit"].sum(), "naive_profit": naive_daily["profit"].sum(),
             "uplift_pct": uplift_pct(lp_daily["profit"].sum(), naive_daily["profit"].sum()),
             "cycles": equivalent_cycles(lp_daily["discharged_mwh"].sum()),
             "idle_days": int(lp_daily["idle"].sum()),
-            "net_revenue": trading.net_revenue, "npv": finance["npv"], "irr": finance["irr"],
+            "net_revenue": finance["net_revenue"], "npv": finance["npv"], "irr": finance["irr"],
             "lcos": finance["lcos"], "average_sale_price": finance["average_sale_price"],
+            "forecast_mae": mae(forecast, prices),
+            "lp_profit_forecast": forecast_daily["profit"].sum(),
+            "share_of_perfect_pct": 100.0 * forecast_daily["profit"].sum() / lp_daily["profit"].sum(),
+            "net_revenue_forecast": finance_forecast["net_revenue"],
+            "npv_forecast": finance_forecast["npv"], "irr_forecast": finance_forecast["irr"],
             "monthly": lp_daily["profit"].groupby(lp_daily.index.month).sum()}
 
 
@@ -115,7 +136,8 @@ def main() -> None:
     ms = markets()
     results = {m.name: compare(m) for m in ms}
     print(f"\n{YEAR}, {DEFAULT_BATTERY.power_mw:.0f} MW / {DEFAULT_BATTERY.energy_mwh:.0f} MWh, "
-          f"perfect-foresight LP; Spain converted at {eur_to_gbp():.2f} GBP/EUR; "
+          f"LP with perfect foresight and on the regression forecast (fitted on {TRAIN_YEAR}); "
+          f"Spain converted at {eur_to_gbp():.2f} GBP/EUR; "
           f"capex {capex(a) / 1e6:.1f}m GBP")
     rows = [("mean price (GBP/MWh)", "mean_price", "{:.1f}"),
             ("average daily spread (GBP/MWh)", "average_daily_spread", "{:.1f}"),
@@ -128,7 +150,13 @@ def main() -> None:
             ("IRR", "irr", "{:.1%}"),
             ("LCOS (GBP/MWh)", "lcos", "{:.1f}"),
             ("average sale price (GBP/MWh)", "average_sale_price", "{:.1f}"),
-            ("idle days (missing prices)", "idle_days", "{:.0f}")]
+            ("idle days (missing prices)", "idle_days", "{:.0f}"),
+            ("forecast MAE (GBP/MWh)", "forecast_mae", "{:.2f}"),
+            ("LP on forecast: profit after wear", "lp_profit_forecast", "{:,.0f}"),
+            ("  share of perfect foresight", "share_of_perfect_pct", "{:.1f} %"),
+            ("  net trading revenue (GBP)", "net_revenue_forecast", "{:,.0f}"),
+            ("  NPV (GBP)", "npv_forecast", "{:,.0f}"),
+            ("  IRR", "irr_forecast", "{:.1%}")]
     print(f"  {'':<32}" + "".join(f"{name:>14}" for name in results))
     for label, key, fmt in rows:
         print(f"  {label:<32}" + "".join(f"{fmt.format(r[key]):>14}" for r in results.values()))

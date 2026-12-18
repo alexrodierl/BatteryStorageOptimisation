@@ -9,11 +9,14 @@ from data import ES_TZ, GB_TZ
 from markets import DT_ES, Market, compare, eur_to_gbp, hourly_shape
 
 
-def market(name: str, tz: str, dt: float, days: int = 7) -> Market:
-    """A repeating hourly sample day on the market's grid, starting at local midnight."""
+def market(name: str, tz: str, dt: float, days: int = 28) -> Market:
+    """
+    A repeating hourly sample day on the market's grid, starting at local midnight on
+    16 December 2024: 16 days of TRAIN_YEAR to fit the forecast, then 12 days of 2025.
+    """
     per_hour = int(round(1 / dt))
     values = np.tile(np.repeat(m.SAMPLE_PRICES, per_hour), days)
-    start = pd.Timestamp("2025-01-06", tz=tz).tz_convert("UTC")
+    start = pd.Timestamp("2024-12-16", tz=tz).tz_convert("UTC")
     index = pd.date_range(start, periods=len(values), freq=f"{int(dt * 60)}min")
     return Market(name, pd.Series(values, index=index), dt, tz)
 
@@ -34,6 +37,23 @@ def test_compare_reports_a_consistent_year():
     assert r["lp_profit"] >= r["naive_profit"] > 0
     assert r["average_daily_spread"] == pytest.approx(m.SAMPLE_PRICES.max() - m.SAMPLE_PRICES.min())
     assert r["idle_days"] == 0 and r["monthly"].sum() == pytest.approx(r["lp_profit"])
+
+
+@pytest.mark.parametrize("tz, dt", [(GB_TZ, m.DT_GB), (ES_TZ, DT_ES)])
+def test_forecast_of_a_repeating_day_is_perfect_on_any_grid(tz, dt):
+    # Every day is the same, so yesterday's price is today's: the regression fitted on
+    # TRAIN_YEAR forecasts each test day exactly, on half-hours or quarter-hours alike,
+    # and the forecast strategy earns what perfect foresight earns.
+    r = compare(market("X", tz, dt))
+    assert r["forecast_mae"] == pytest.approx(0.0, abs=1e-6)
+    assert r["lp_profit_forecast"] == pytest.approx(r["lp_profit"], rel=1e-6)
+    assert r["npv_forecast"] == pytest.approx(r["npv"], rel=1e-6)
+
+
+def test_market_trades_only_the_test_year():
+    mk = market("Spain", ES_TZ, DT_ES)
+    days = mk.prices.tz_convert(ES_TZ).index.year
+    assert set(days) == {2025} and len(mk.history) > len(mk.prices)
 
 
 def test_hourly_shape_is_in_local_time():

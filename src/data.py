@@ -1,5 +1,6 @@
 """
-Real day-ahead electricity prices: GB from Elexon, Spain from OMIE.
+Real day-ahead electricity prices (GB from Elexon, Spain from OMIE) and GB frequency-
+response availability prices (Dynamic Containment, from NESO).
 
 GB dataset: Market Index Data (MID). Free, no API key.
     https://data.elexon.co.uk/bmrs/api/v1/datasets/MID
@@ -7,6 +8,10 @@ Spain: OMIE daily "marginalpdbc" files, the official day-ahead marginal price.
 Free, no key. One file per day; EUR/MWh; hourly until 30 September 2025 and
 15-minute periods from 1 October 2025.
     https://www.omie.es/es/file-download?parents=marginalpdbc&filename=marginalpdbc_YYYYMMDD.1
+Dynamic Containment: NESO data portal, "Enduring Auction Capability (EAC) auction
+results", Results Summary. Free, no key, NESO Open Data Licence. One clearing price
+(GBP per MW per hour of availability) per product and 4-hour EFA block; timestamps UTC.
+    https://www.neso.energy/data-portal/eac-auction-results
 
 Usage from other scripts:
     from data import by_day, fetch_prices, prices_for_day
@@ -54,6 +59,18 @@ ES_TZ = "Europe/Madrid"
 FREQ_ES = "15min"        # Spain's period since October 2025; earlier hours are repeated
 ES_CACHE_PATH = REPO_ROOT / "data" / "prices_es.csv"
 OMIE_VERSIONS = range(1, 6)   # file suffixes tried in order: .1 is usual; a few days exist only as .2 or .3
+
+NESO_SQL_URL = "https://api.neso.energy/api/3/action/datastore_search_sql"
+# EAC Results Summary resources, one per financial year (April to March); the current
+# year's resource is replaced by an archive copy when the year ends.
+EAC_SUMMARY_RESOURCES = (
+    "ab130833-3ce4-4361-90fb-69fa3cf30f15",   # FY2024 (archive): Apr 2024 to Mar 2025
+    "be55ee51-b79e-47da-b71e-a0f8865d9d66",   # FY2025 (archive): Apr 2025 to Mar 2026
+    "596f29ac-0387-4ba4-a6d3-95c243140707",   # current financial year
+)
+DC_PRODUCTS = {"DCL": "low", "DCH": "high"}   # Dynamic Containment Low and High
+DC_CACHE_PATH = REPO_ROOT / "data" / "prices_dc.csv"
+EFA_BLOCK_HOURS = 4        # hours per EFA block (local time: 3 or 5 on clock-change nights)
 
 
 # ---------------------------------------------------------------------------
@@ -257,6 +274,86 @@ def fetch_prices_es(start: TimeLike, end: TimeLike, cache_path: Path = ES_CACHE_
     first = pd.Timestamp(start).tz_localize(ES_TZ)
     last = pd.Timestamp(end).tz_localize(ES_TZ)
     return _cached(first, last, FREQ_ES, cache_path, refresh, download)
+
+
+# ---------------------------------------------------------------------------
+# 3c. GB Dynamic Containment (NESO)
+# ---------------------------------------------------------------------------
+def download_dc_blocks(start: TimeLike, end: TimeLike) -> pd.DataFrame:
+    """
+    DC Low and DC High clearing prices for EFA blocks starting in [start, end) (UTC),
+    from every EAC Results Summary resource. One row per block: block_start (UTC),
+    low, high (GBP per MW per hour).
+    """
+    rows = []
+    for resource in EAC_SUMMARY_RESOURCES:
+        sql = (f'SELECT "auctionProduct", "deliveryStart", "clearingPrice" FROM "{resource}" '
+               f"WHERE \"auctionProduct\" IN ('DCL', 'DCH') "
+               f"AND \"deliveryStart\" >= '{_utc(start):%Y-%m-%dT%H:%M}' "
+               f"AND \"deliveryStart\" < '{_utc(end):%Y-%m-%dT%H:%M}'")
+        url = f"{NESO_SQL_URL}?{urllib.parse.urlencode({'sql': sql})}"
+        with urllib.request.urlopen(url, timeout=TIMEOUT) as response:
+            body = json.load(response)
+        if not body.get("success"):
+            raise RuntimeError(f"NESO query failed for resource {resource}: {body.get('error')}")
+        rows.extend(body["result"]["records"])
+    if not rows:
+        raise RuntimeError(f"NESO returned no Dynamic Containment prices for {start} to {end}")
+    return clean_dc_blocks(pd.DataFrame(rows))
+
+
+def clean_dc_blocks(raw: pd.DataFrame) -> pd.DataFrame:
+    """Records (auctionProduct, deliveryStart, clearingPrice) to one row per block, low and high."""
+    df = raw.assign(block_start=pd.to_datetime(raw["deliveryStart"]).dt.tz_localize("UTC"),
+                    price=raw["clearingPrice"].astype(float),
+                    product=raw["auctionProduct"].map(DC_PRODUCTS))
+    if df.duplicated(["block_start", "product"]).any():
+        raise ValueError("more than one DC clearing price for a block and product")
+    wide = df.pivot(index="block_start", columns="product", values="price")
+    return wide.reindex(columns=list(DC_PRODUCTS.values())).sort_index()
+
+
+def reserve_on_grid(blocks: pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFrame:
+    """
+    Spread block prices onto a UTC period grid: each period takes the price of the block
+    it starts in. A block runs until the next one starts (EFA blocks are 4 hours of local
+    time, so 3 or 5 hours on clock-change nights); the last runs EFA_BLOCK_HOURS.
+    Columns low, high (GBP per MW per hour; NaN where no block covers the period) and
+    block (an integer id from the block's start; equal ids = the same block, -1 = none).
+    """
+    starts = blocks.index
+    ends = starts[1:].append(starts[-1:] + pd.Timedelta(hours=EFA_BLOCK_HOURS))
+    position = np.maximum(starts.searchsorted(index, side="right") - 1, 0)
+    covered = (index >= starts[0]) & (index < ends[position])
+    out = blocks.iloc[position].set_axis(index)
+    out[~covered] = np.nan
+    out["block"] = np.where(covered, starts[position].asi8, -1)
+    return out
+
+
+def fetch_dc_prices(start: TimeLike, end: TimeLike, cache_path: Path = DC_CACHE_PATH,
+                    refresh: bool = False) -> pd.DataFrame:
+    """
+    Dynamic Containment prices on the half-hourly UTC grid of [start, end) (GB days);
+    blocks cached in data/prices_dc.csv. See reserve_on_grid() for the columns.
+    """
+    first, last = _utc(pd.Timestamp(start, tz=GB_TZ)), _utc(pd.Timestamp(end, tz=GB_TZ))
+    grid = pd.date_range(first, last, freq=FREQ, inclusive="left", name="startTime")
+    longest = pd.Timedelta(hours=EFA_BLOCK_HOURS + 1)           # a 5-hour clock-change block
+    block_window = (first - longest, last)                       # includes the block running at `first`
+    cache = None
+    if Path(cache_path).exists() and not refresh:
+        cache = pd.read_csv(cache_path, parse_dates=["block_start"], index_col="block_start")
+        cache.index = pd.DatetimeIndex(cache.index).tz_convert("UTC")
+        if not (cache.index.min() <= first and cache.index.max() >= last - longest):
+            cache = None
+    if cache is None:
+        print(f"Downloading Dynamic Containment prices {start} to {end} from NESO ...")
+        cache = download_dc_blocks(*block_window)
+        Path(cache_path).parent.mkdir(parents=True, exist_ok=True)
+        cache.to_csv(cache_path, float_format="%.2f")
+        print(f"Saved {len(cache)} blocks to {cache_path}")
+    return reserve_on_grid(cache, grid)
 
 
 # ---------------------------------------------------------------------------

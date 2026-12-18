@@ -245,3 +245,98 @@ def test_stored_energy_value_falls_as_the_battery_fills():
     # V is concave: each extra MWh is sold in a worse period or spares a cheaper purchase.
     values = [m.stored_energy_value(m.SAMPLE_PRICES, soc=s) for s in (5.0, 50.0, 95.0)]
     assert values[0] >= values[1] >= values[2]
+
+
+# ---------------------------------------------------------------------------
+# Revenue stacking: arbitrage plus frequency-response availability
+# ---------------------------------------------------------------------------
+T_SAMPLE = len(m.SAMPLE_PRICES)
+BLOCK_PERIODS = 4                          # hourly sample day: 4-hour EFA blocks
+B = m.DEFAULT_BATTERY
+NO_HEADROOM = pytest.mark.xfail(raises=NotImplementedError, strict=True,
+                                reason="reserve_headroom is a TODO (Alex); remove this mark once it passes")
+
+
+def reserve(low: float, high: float, headroom: bool = True, T: int = T_SAMPLE) -> m.Reserve:
+    """Flat availability prices (GBP per MW per hour) in 4-period blocks."""
+    return m.Reserve(np.full(T, low), np.full(T, high), np.arange(T) // BLOCK_PERIODS,
+                     headroom=headroom)
+
+
+def test_reserve_revenue_is_price_times_power_times_time():
+    assert m.reserve_revenue(np.array([2.0, 4.0]), np.array([10.0, 5.0]), 0.5) == pytest.approx(20.0)
+
+
+def test_reserve_needs_one_value_per_period():
+    with pytest.raises(ValueError):
+        m.Reserve(np.zeros(3), np.zeros(3), np.zeros(2))
+
+
+def test_free_reserve_changes_nothing():
+    # At a zero availability price the stacked LP is the arbitrage LP.
+    *_, profit = m.optimise_stacked(m.SAMPLE_PRICES, reserve(0.0, 0.0, headroom=False))
+    assert profit == pytest.approx(m.optimise(m.SAMPLE_PRICES)[3], rel=1e-6)
+
+
+def test_reserve_shares_power_with_trading():
+    c, d, s, r_low, r_high, profit = m.optimise_stacked(m.SAMPLE_PRICES, reserve(5.0, 3.0, headroom=False))
+    assert np.all(d + r_low <= B.power_mw + TOL) and np.all(c + r_high <= B.power_mw + TOL)
+    assert np.all(r_low >= -TOL) and np.all(r_high >= -TOL)
+    check_energy_balance(c, d, s, m.DT)
+    expected = (m.schedule_profit(m.SAMPLE_PRICES, c, d, m.DT)
+                + m.reserve_revenue(np.full(T_SAMPLE, 5.0), r_low, m.DT)
+                + m.reserve_revenue(np.full(T_SAMPLE, 3.0), r_high, m.DT))
+    assert profit == pytest.approx(expected, rel=1e-6)
+
+
+def test_reserve_is_constant_within_a_block():
+    *_, r_low, r_high, _ = m.optimise_stacked(m.SAMPLE_PRICES, reserve(5.0, 3.0, headroom=False))
+    for r in (r_low, r_high):
+        assert np.allclose(r.reshape(-1, BLOCK_PERIODS), r.reshape(-1, BLOCK_PERIODS)[:, :1], atol=TOL)
+
+
+def test_dear_reserve_takes_all_the_power():
+    # Paid far more for availability than any spread, the battery reserves its full
+    # power both ways and stops trading.
+    c, d, _, r_low, r_high, _ = m.optimise_stacked(m.SAMPLE_PRICES, reserve(1000.0, 1000.0, headroom=False))
+    assert np.allclose(r_low, B.power_mw) and np.allclose(r_high, B.power_mw)
+    assert np.allclose(c, 0.0) and np.allclose(d, 0.0)
+
+
+@NO_HEADROOM
+def test_headroom_rows_have_the_right_shape():
+    A, b = m.reserve_headroom(T_SAMPLE, B.soc_0, m.RESERVE_DURATION_H, B)
+    assert A.shape == (4 * T_SAMPLE, 5 * T_SAMPLE) and b.shape == (4 * T_SAMPLE,)
+
+
+@NO_HEADROOM
+@pytest.mark.parametrize("soc_start", [0.0, B.soc_0, B.energy_mwh])
+def test_reserve_always_has_energy_and_room_to_deliver(soc_start):
+    # At every moment of every period (both ends of it) the store holds the energy a full
+    # DC Low call needs, and has the room a full DC High call fills, for duration_h hours.
+    tau = 1.0                                  # a long duration so the headroom binds
+    res = m.Reserve(np.full(T_SAMPLE, 8.0), np.full(T_SAMPLE, 6.0), np.arange(T_SAMPLE) // BLOCK_PERIODS,
+                    duration_h=tau)
+    c, d, s, r_low, r_high, _ = m.optimise_stacked(m.SAMPLE_PRICES, res, soc_start=soc_start, soc_end=None)
+    s_before = np.concatenate([[soc_start], s[:-1]])
+    for level in (s_before, s):
+        assert np.all(r_low * tau / B.eta_d <= level + TOL)
+        assert np.all(B.eta_c * r_high * tau <= B.energy_mwh - level + TOL)
+    check_energy_balance(c, d, s, m.DT, soc_start)
+
+
+@NO_HEADROOM
+def test_an_empty_battery_cannot_offer_dc_low_at_once():
+    # Starting empty, the first period has no energy at its start, so no DC Low there,
+    # however well it pays: this checks the s_{-1} = soc_start term.
+    *_, r_low, _, _ = m.optimise_stacked(m.SAMPLE_PRICES, reserve(1000.0, 0.0), soc_start=0.0, soc_end=None)
+    assert r_low[0] == pytest.approx(0.0, abs=TOL)
+
+
+@NO_HEADROOM
+def test_headroom_costs_something_when_it_binds():
+    relaxed = m.optimise_stacked(m.SAMPLE_PRICES, reserve(8.0, 6.0, headroom=False))[-1]
+    exact = m.optimise_stacked(m.SAMPLE_PRICES, m.Reserve(np.full(T_SAMPLE, 8.0), np.full(T_SAMPLE, 6.0),
+                                                          np.arange(T_SAMPLE) // BLOCK_PERIODS,
+                                                          duration_h=1.0))[-1]
+    assert exact < relaxed - 1.0

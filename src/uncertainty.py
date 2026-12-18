@@ -27,7 +27,7 @@ import pandas as pd
 from backtest import daily_summary, schedule_year, uplift_pct
 from battery import DEFAULT_BATTERY, Battery
 from battery_lp import DEGRADATION_COST, DT_GB, RESULTS, schedule_profit
-from data import fetch_prices
+from data import GB_TZ, fetch_prices
 from forecast import TEST_YEAR, TRAIN_YEAR, PriceRegression, mae, naive_forecast, year
 
 N_YEARS = 1000          # simulated price years
@@ -41,15 +41,16 @@ PERFECT = "perfect foresight"
 # ---------------------------------------------------------------------------
 # 1. Forecast-then-optimise against perfect foresight
 # ---------------------------------------------------------------------------
-def plans(history: pd.Series) -> dict[str, pd.Series]:
+def plans(history: pd.Series, tz: str = GB_TZ) -> dict[str, pd.Series]:
     """
-    The forecasts the LP plans each TEST_YEAR day on. The regression falls back to the
-    naive forecast where one of its lags is missing.
+    The forecasts the LP plans each TEST_YEAR day on, fitted on TRAIN_YEAR, with days
+    in time zone `tz`. The regression falls back to the naive forecast where one of its
+    lags is missing.
     """
-    naive = naive_forecast(history)
-    regression = PriceRegression.fit(year(history, TRAIN_YEAR), horizon=1).predict(history)
-    return {"regression forecast": year(regression.fillna(naive), TEST_YEAR),
-            "naive forecast": year(naive, TEST_YEAR)}
+    naive = naive_forecast(history, tz)
+    regression = PriceRegression.fit(year(history, TRAIN_YEAR, tz), horizon=1, tz=tz).predict(history)
+    return {"regression forecast": year(regression.fillna(naive), TEST_YEAR, tz),
+            "naive forecast": year(naive, TEST_YEAR, tz)}
 
 
 def value_of_information(prices: pd.Series, forecasts: dict[str, pd.Series],

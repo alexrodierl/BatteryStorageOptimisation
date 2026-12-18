@@ -30,9 +30,10 @@ from scipy.optimize import brentq
 from backtest import schedule_year
 from battery import DEFAULT_BATTERY, Battery
 from battery_lp import DEGRADATION_COST, RESULTS
-from data import fetch_prices
-from finance import FinanceAssumptions, capex, cash_flows, load_assumptions, npv, trading_year
-from forecast import TEST_YEAR, TRAIN_YEAR, local_dates, year
+from data import fetch_dc_prices, fetch_prices
+from finance import (FinanceAssumptions, TradingYear, capex, cash_flows, load_assumptions, npv,
+                     trading_year)
+from forecast import TEST_YEAR, TRAIN_YEAR, lagged, local_dates, year
 from price_summary import daily_spread
 from uncertainty import plans
 
@@ -49,11 +50,19 @@ VOLATILITY_SEARCH = (1.0, 6.0)           # bracket for the break-even spread fac
 
 @dataclass(frozen=True)
 class Scenario:
-    """Everything that changes the battery's schedule (and so its revenue)."""
+    """
+    Everything that changes the battery's schedule (and so its revenue).
+
+    reserve_factor scales TEST_YEAR's Dynamic Containment prices: 0 is arbitrage only
+    (the Stage 5 to 7 case), 1 stacks DC at 2025 prices, 0.5 at half of them.
+    headroom=False drops the reserve's state-of-charge rows (an upper bound; see Reserve).
+    """
     battery: Battery = DEFAULT_BATTERY
     deg_cost: float = DEGRADATION_COST
     volatility: float = 1.0
     strategy: str = "forecast"
+    reserve_factor: float = 0.0
+    headroom: bool = True
 
 
 def scale_volatility(prices: pd.Series, factor: float) -> pd.Series:
@@ -69,23 +78,58 @@ def price_history() -> pd.Series:
     return fetch_prices(f"{TRAIN_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
 
 
-def annual_net_revenue(scenario: Scenario, history: pd.Series | None = None) -> float:
+@lru_cache(maxsize=None)
+def reserve_history() -> pd.DataFrame:
+    """TEST_YEAR Dynamic Containment prices on the GB half-hour grid (cache in data/)."""
+    return fetch_dc_prices(f"{TEST_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
+
+
+def reserve_plan(reserve: pd.DataFrame, strategy: str) -> pd.DataFrame:
     """
-    TEST_YEAR net trading revenue (sales - purchases, GBP) under a scenario. With the
-    "forecast" strategy the regression is refitted on the scaled TRAIN_YEAR prices and
-    the LP plans on it; "perfect foresight" plans on the real prices.
+    The DC prices the LP plans on. Perfect foresight: the clearing prices. Forecast:
+    yesterday's price for the same half-hour (persistence), which is known when day D
+    is planned; the block boundaries are fixed in advance and kept. A price with no
+    yesterday (1 January) plans as 0.
+    """
+    if strategy == "perfect foresight":
+        return reserve
+    return reserve.assign(**{side: lagged(reserve[side], days=1, horizon=1) for side in ("low", "high")})
+
+
+def annual_trading(scenario: Scenario, history: pd.Series | None = None) -> TradingYear:
+    """
+    TEST_YEAR trading under a scenario, settled at the real prices. With the "forecast"
+    strategy the regression is refitted on the scaled TRAIN_YEAR prices and the LP plans
+    on it; "perfect foresight" plans on the real prices. With reserve_factor > 0 the LP
+    also stacks Dynamic Containment (prices scaled by the factor; see reserve_plan()).
     """
     if scenario.strategy not in STRATEGIES:
         raise ValueError(f"unknown strategy {scenario.strategy!r}")
     history = scale_volatility(price_history() if history is None else history, scenario.volatility)
     prices = year(history, TEST_YEAR)
     plan = plans(history)["regression forecast"] if scenario.strategy == "forecast" else None
+    reserve = offer = None
+    if scenario.reserve_factor > 0:
+        dc = reserve_history()
+        reserve = dc.assign(low=dc["low"] * scenario.reserve_factor,
+                            high=dc["high"] * scenario.reserve_factor)
+        offer = reserve_plan(reserve, scenario.strategy)
     schedule = schedule_year(prices, "lp", scenario.deg_cost, plan_prices=plan,
-                             battery=scenario.battery)
-    return trading_year(prices, schedule).net_revenue
+                             battery=scenario.battery, reserve_plan=offer,
+                             headroom=scenario.headroom)
+    return trading_year(prices, schedule, reserve_prices=reserve)
 
 
-_revenue = lru_cache(maxsize=None)(annual_net_revenue)    # runs on the cached history only
+def annual_net_revenue(scenario: Scenario, history: pd.Series | None = None) -> float:
+    """TEST_YEAR net revenue (arbitrage sales - purchases, plus any reserve payments), GBP."""
+    return annual_trading(scenario, history).net_revenue
+
+
+_trading = lru_cache(maxsize=None)(annual_trading)        # runs on the cached history only
+
+
+def _revenue(scenario: Scenario) -> float:
+    return _trading(scenario).net_revenue
 
 
 def project_npv(a: FinanceAssumptions, scenario: Scenario = Scenario()) -> float:

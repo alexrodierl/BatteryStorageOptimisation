@@ -1,5 +1,9 @@
 """
-Forecast GB half-hourly prices using only what is known when the forecast is made.
+Forecast day-ahead prices using only what is known when the forecast is made.
+
+Built for GB half-hours; every function also takes a time zone, and the slot of day
+follows the period length of the data, so Spain's quarter-hours (Europe/Madrid) use
+the same model.
 
 Run:  python src/forecast.py     (MAE and RMSE: fit Jan-Sep 2025 and test Oct-Dec 2025;
                                   fit 2024 and test all of 2025; save a chart)
@@ -15,7 +19,8 @@ Two forecasts:
 * regression: ordinary least squares on
       p_t = b1 * p(t - h days) + b2 * p(t - 7 days) + b3 * mean(day D - h)
             + a_slot(t) + g_weekday(t) + e_t
-  where a_slot is one of 48 half-hour-of-day effects (local clock time) and
+  where a_slot is one of the slot-of-day effects (48 for half-hours, 96 for
+  quarter-hours; local clock time) and
   g_weekday one of six day-of-week effects (Monday is the reference). The 48 slot
   effects act as the intercept, so no separate constant is fitted.
 
@@ -37,21 +42,29 @@ TRAIN_YEAR = 2024          # fit for the operational forecasts used through all 
 TEST_YEAR = 2025
 SPLIT_DATE = "2025-10-01"  # within-year check: fit Jan to Sep, test Oct to Dec
 WEEK = 7                  # days: lag of the naive forecast
-SLOTS_PER_DAY = 48        # half-hours in a normal day; local slot = 2 * hour + minute // 30
+MINUTES_PER_DAY = 24 * 60
 WEEKDAYS = 7
 
 
 # ---------------------------------------------------------------------------
 # 1. Lagged prices that respect the information set
 # ---------------------------------------------------------------------------
-def local_dates(index: pd.DatetimeIndex) -> np.ndarray:
-    """GB calendar day (London time) of each UTC timestamp, as numpy datetime64[D]."""
-    return index.tz_convert(GB_TZ).tz_localize(None).to_numpy().astype("datetime64[D]")
+def local_dates(index: pd.DatetimeIndex, tz: str = GB_TZ) -> np.ndarray:
+    """Local calendar day (London time by default) of each UTC timestamp, as datetime64[D]."""
+    return index.tz_convert(tz).tz_localize(None).to_numpy().astype("datetime64[D]")
 
 
-def lagged(prices: pd.Series, days: int, horizon: int) -> pd.Series:
+def period_minutes(index: pd.DatetimeIndex) -> int:
+    """Length of one period of a regular UTC grid, in minutes (30 for GB, 15 for Spain)."""
+    if len(index) < 2:
+        raise ValueError("need at least two timestamps to find the period length")
+    return int((index[1] - index[0]) / pd.Timedelta(minutes=1))
+
+
+def lagged(prices: pd.Series, days: int, horizon: int, tz: str = GB_TZ) -> pd.Series:
     """
-    Price `days` x 24 hours before each timestamp, known `horizon` days ahead.
+    Price `days` x 24 hours before each timestamp, known `horizon` days ahead
+    (days are local calendar days in `tz`).
 
     On a 25-hour day (clocks go back) the last hour minus 24 hours lands in the same
     GB day, which would leak prices that are not yet known. Such values are replaced
@@ -59,11 +72,11 @@ def lagged(prices: pd.Series, days: int, horizon: int) -> pd.Series:
     """
     if days < horizon:
         raise ValueError(f"a {days}-day lag is not known {horizon} days ahead")
-    target_day = local_dates(prices.index)
+    target_day = local_dates(prices.index, tz)
 
     def shifted(d: int) -> tuple[pd.Series, np.ndarray]:
         value = prices.shift(freq=pd.Timedelta(days=d)).reindex(prices.index)
-        source_day = local_dates(prices.index - pd.Timedelta(days=d))
+        source_day = local_dates(prices.index - pd.Timedelta(days=d), tz)
         known = (target_day - source_day).astype(int) >= horizon
         return value, known
 
@@ -72,26 +85,28 @@ def lagged(prices: pd.Series, days: int, horizon: int) -> pd.Series:
     return value.where(known, fallback)
 
 
-def naive_forecast(prices: pd.Series) -> pd.Series:
+def naive_forecast(prices: pd.Series, tz: str = GB_TZ) -> pd.Series:
     """Same time last week: p_hat_t = p(t - 7 days). Known up to seven days ahead."""
-    return lagged(prices, WEEK, horizon=1).rename("naive")
+    return lagged(prices, WEEK, horizon=1, tz=tz).rename("naive")
 
 
 # ---------------------------------------------------------------------------
 # 2. Regression on lagged prices, time of day and day of week
 # ---------------------------------------------------------------------------
-def features(prices: pd.Series, horizon: int) -> pd.DataFrame:
-    """Design matrix for the regression (one row per half-hour; NaN where a lag is missing)."""
-    local = prices.index.tz_convert(GB_TZ)
-    dates = local_dates(prices.index)
+def features(prices: pd.Series, horizon: int, tz: str = GB_TZ) -> pd.DataFrame:
+    """Design matrix for the regression (one row per period; NaN where a lag is missing)."""
+    local = prices.index.tz_convert(tz)
+    dates = local_dates(prices.index, tz)
     daily_mean = prices.groupby(dates).mean()
 
     x = pd.DataFrame(index=prices.index)
-    x["lag_h"] = lagged(prices, horizon, horizon)
-    x["lag_week"] = lagged(prices, WEEK, horizon)
+    x["lag_h"] = lagged(prices, horizon, horizon, tz)
+    x["lag_week"] = lagged(prices, WEEK, horizon, tz)
     x["mean_day_h"] = daily_mean.reindex(dates - np.timedelta64(horizon, "D")).to_numpy()
 
-    slot = pd.Categorical(2 * local.hour + local.minute // 30, categories=range(SLOTS_PER_DAY))
+    minutes = period_minutes(prices.index)
+    slot = pd.Categorical((60 * local.hour + local.minute) // minutes,
+                          categories=range(MINUTES_PER_DAY // minutes))
     weekday = pd.Categorical(local.dayofweek, categories=range(WEEKDAYS))
     dummies = pd.concat([pd.get_dummies(slot, prefix="slot", dtype=float),
                          pd.get_dummies(weekday, prefix="dow", dtype=float, drop_first=True)],
@@ -102,24 +117,25 @@ def features(prices: pd.Series, horizon: int) -> pd.DataFrame:
 
 @dataclass(frozen=True)
 class PriceRegression:
-    """Least-squares coefficients for one forecast horizon."""
+    """Least-squares coefficients for one forecast horizon in one market's time zone."""
     horizon: int
     columns: tuple[str, ...]
     coef: np.ndarray
+    tz: str = GB_TZ
 
     @classmethod
-    def fit(cls, prices: pd.Series, horizon: int = 1) -> "PriceRegression":
+    def fit(cls, prices: pd.Series, horizon: int = 1, tz: str = GB_TZ) -> "PriceRegression":
         """Minimise sum_t (p_t - x_t . beta)^2 over the rows with every feature and the price known."""
-        x = features(prices, horizon)
+        x = features(prices, horizon, tz)
         rows = x.notna().all(axis=1) & prices.notna()
         if not rows.any():
             raise ValueError("no complete rows to fit the regression on")
         coef, *_ = np.linalg.lstsq(x[rows].to_numpy(), prices[rows].to_numpy(), rcond=None)
-        return cls(horizon, tuple(x.columns), coef)
+        return cls(horizon, tuple(x.columns), coef, tz)
 
     def predict(self, prices: pd.Series) -> pd.Series:
         """Forecast every timestamp in `prices` from its own lags (NaN where a lag is missing)."""
-        x = features(prices, self.horizon)[list(self.columns)]
+        x = features(prices, self.horizon, self.tz)[list(self.columns)]
         return pd.Series(x.to_numpy() @ self.coef, index=prices.index, name="regression")
 
 
@@ -136,15 +152,15 @@ def rmse(forecast: pd.Series, actual: pd.Series) -> float:
     return float(np.sqrt(((forecast[both] - actual[both]) ** 2).mean()))
 
 
-def between(series: pd.Series, start: str, end: str) -> pd.Series:
-    """The part of a UTC-indexed series on GB calendar days in [start, end)."""
-    days = local_dates(series.index)
+def between(series: pd.Series, start: str, end: str, tz: str = GB_TZ) -> pd.Series:
+    """The part of a UTC-indexed series on local calendar days in [start, end)."""
+    days = local_dates(series.index, tz)
     return series[(days >= np.datetime64(start)) & (days < np.datetime64(end))]
 
 
-def year(series: pd.Series, y: int) -> pd.Series:
-    """The part of a UTC-indexed series that falls in GB calendar year y."""
-    return between(series, f"{y}-01-01", f"{y + 1}-01-01")
+def year(series: pd.Series, y: int, tz: str = GB_TZ) -> pd.Series:
+    """The part of a UTC-indexed series that falls in local calendar year y."""
+    return between(series, f"{y}-01-01", f"{y + 1}-01-01", tz)
 
 
 # ---------------------------------------------------------------------------

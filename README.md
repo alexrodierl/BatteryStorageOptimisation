@@ -1,6 +1,6 @@
 # When does grid-scale battery storage pay?
 
-**Question:** under what market conditions does a grid-scale battery earn enough from day-ahead electricity price arbitrage to justify its capital cost?
+**Question:** under what market conditions does a grid-scale battery earn enough from day-ahead electricity price arbitrage, alone or stacked with frequency response, to justify its capital cost?
 
 This project schedules a 50 MW / 100 MWh battery against every half-hour of real 2025 GB prices (and every quarter-hour of Spanish prices) with a linear programme, forecasts prices the way a real operator must, puts the revenue through a 15-year investment model, and finds the break-even conditions.
 
@@ -15,8 +15,14 @@ This project schedules a 50 MW / 100 MWh battery against every half-hour of real
 | Break-even capex at 2025 GB spreads | **220 GBP/kW** (forecasting), 331 GBP/kW (perfect foresight) |
 | Break-even average daily spread at 400 GBP/kW | **112 GBP/MWh** (forecasting), 85 GBP/MWh (perfect foresight); GB 2025 was 73 |
 | Spain, same battery, perfect foresight | spread 85 GBP/MWh, NPV **+2.3m GBP**, IRR 9.9 % |
+| Spain, planning on its own regression forecast | 88 % of perfect profit kept; NPV **−0.1m GBP**, IRR 7.9 % (break-even) |
+| GB, Dynamic Containment alone (lower bound) | 2.81m GBP a year; NPV **−0.4m GBP**, IRR 7.7 % |
+| GB, DC stacked on forecast arbitrage (provisional\*) | 3.20m GBP a year; NPV **+2.7m GBP**, IRR 10.2 %; break-even capex 447 GBP/kW |
+| Same, DC prices −25 % / −50 % | NPV −1.1m / −4.6m GBP |
 
-**Answer:** arbitrage alone pays when the average gap between a day's highest and lowest price is above about 85 GBP/MWh for a perfectly informed operator, or about 110 GBP/MWh for one that forecasts, at today's capex. Spain's solar-driven price shape reached the first threshold in 2025; GB fell short of both, so a GB battery must stack balancing and frequency revenues on top.
+\* Without the state-of-charge headroom constraint, which is still to be written (`reserve_headroom`, a TODO): an upper bound for perfect foresight.
+
+**Answer:** arbitrage alone pays when the average gap between a day's highest and lowest price is above about 85 GBP/MWh for a perfectly informed operator, or about 110 GBP/MWh for one that forecasts, at today's capex. With a realistic forecast Spain sits at break-even and GB far below. Stacking Dynamic Containment makes a GB battery roughly break-even to modestly profitable at 2025 DC prices, but a 25 % fall in those prices, smaller than their swings since 2023, turns it negative. At 400 GBP/kW a 2-hour battery is not a robust merchant investment in either market.
 
 ![Break-even capex against price spread](results/break_even_2025.png)
 
@@ -29,7 +35,8 @@ The full write-up, with method, charts and limitations, is in **[docs/REPORT.md]
 3. **Settle.** The LP plans on the forecast and is paid the real prices; the gap to perfect foresight is the value of perfect information.
 4. **Simulate.** A block bootstrap of forecast errors gives 1,000 price years and a revenue distribution.
 5. **Value.** NPV, IRR, payback and LCOS with capacity fade and augmentation; every assumption is sourced or marked as a guess in [config/assumptions.toml](config/assumptions.toml).
-6. **Stress.** A tornado chart and exact break-evens for capex and price spread; the backtest is repeated on Spanish OMIE prices.
+6. **Stress.** A tornado chart and exact break-evens for capex and price spread; the backtest is repeated on Spanish OMIE prices, with perfect foresight and with a Spanish forecast.
+7. **Stack.** Each half-hour the LP splits power between arbitrage and reserved Dynamic Containment availability (NESO clearing prices), keeping energy and room to deliver it; NPV is recomputed with DC prices at 100, 75 and 50 %.
 
 ![Tornado chart](results/tornado_2025.png)
 
@@ -54,6 +61,8 @@ python src/uncertainty.py                    # forecast-then-optimise and Monte 
 python src/finance.py                        # NPV, IRR, payback, LCOS, P(NPV > 0)
 python src/sensitivity.py                    # tornado chart and break-evens
 python src/markets.py                        # GB against Spain
+python src/stacking.py                       # arbitrage plus Dynamic Containment
+python src/rebuild.py                        # every result and chart, in order
 ```
 
 ### Dashboard
@@ -66,7 +75,7 @@ python src/markets.py                        # GB against Spain
 
 `python src/battery_lp.py` runs a built-in sample day, `python src/battery_lp.py prices.csv` runs a file with one price per line, `--sample-days` charts five chosen days, and `python src/price_summary.py` prints price statistics.
 
-Prices come from the Elexon Insights API (GB, Market Index Data, no key) and OMIE day-ahead files (Spain). Both are cached in `data/`, so the scripts run offline after the first download. Charts and tables are written to `results/`.
+Prices come from the Elexon Insights API (GB, Market Index Data, no key), OMIE day-ahead files (Spain) and the NESO data portal (Dynamic Containment clearing prices, no key). All are cached in `data/`, so the scripts run offline after the first download. Charts and tables are written to `results/`.
 
 ## Repository
 
@@ -82,4 +91,4 @@ Prices come from the Elexon Insights API (GB, Market Index Data, no key) and OMI
 
 ## Main limitations
 
-Day-ahead arbitrage only (balancing and frequency revenues excluded), one year of prices, five finance inputs are guesses, the battery is assumed not to move prices, and Spain is evaluated with perfect foresight only. Details in the [report](docs/REPORT.md#5-limitations).
+Stacked results omit the state-of-charge headroom until it is written; DC delivery energy is not modelled; the Balancing Mechanism and Spain's balancing services are excluded; one year of prices; five finance inputs are guesses; the battery is assumed not to move prices. Details in the [report](docs/REPORT.md#5-limitations).

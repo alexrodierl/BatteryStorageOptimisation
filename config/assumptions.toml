@@ -110,3 +110,12 @@ status = "guess"
 source = """GUESS: roughly the 2025 average exchange rate. One fixed rate converts Spanish \
 prices to GBP so the two markets can be compared; replace with the Bank of England \
 or ECB 2025 average."""
+
+[reserve.duration_h]
+value = 0.25
+unit = "hours at full reserved power"
+status = "guess"
+source = """GUESS, to be checked against the NESO Dynamic Containment service terms: the \
+energy a provider must hold so it can sustain its full contracted response, taken as \
+15 minutes either side (enough stored energy for DC Low, enough empty room for DC High). \
+A longer requirement leaves less of the battery free for arbitrage."""

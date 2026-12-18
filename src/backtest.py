@@ -37,8 +37,8 @@ import numpy as np
 import pandas as pd
 
 from battery import DEFAULT_BATTERY, Battery
-from battery_lp import (DEGRADATION_COST, DT_GB, RESULTS, naive_schedule, optimise, schedule_profit,
-                        stored_energy_value)
+from battery_lp import (DEGRADATION_COST, DT_GB, RESULTS, Reserve, naive_schedule, optimise,
+                        optimise_stacked, schedule_profit, stored_energy_value)
 from data import GB_TZ, by_day, fetch_prices
 from forecast import TEST_YEAR, PriceRegression, year
 from price_summary import profitable_days
@@ -52,7 +52,8 @@ def schedule_year(prices: pd.Series, strategy: str = "lp", deg_cost: float = DEG
                   dt: float = DT_GB, soc_start: float = SOC_START,
                   plan_prices: pd.Series | None = None,
                   stored_value: pd.Series | None = None,
-                  battery: Battery = DEFAULT_BATTERY, tz: str = GB_TZ) -> pd.DataFrame:
+                  battery: Battery = DEFAULT_BATTERY, tz: str = GB_TZ,
+                  reserve_plan: pd.DataFrame | None = None, headroom: bool = True) -> pd.DataFrame:
     """
     Run one strategy day by day over every local day (time zone `tz`) in `prices`,
     carrying charge.
@@ -63,21 +64,38 @@ def schedule_year(prices: pd.Series, strategy: str = "lp", deg_cost: float = DEG
                       (default 0).
     strategy "naive": naive_schedule() on the real prices.
 
+    reserve_plan stacks frequency response on the LP: the availability prices it plans
+    on (columns "low" and "high" in GBP per MW per hour, "block" the contract block),
+    on the same UTC grid as `prices`. optimise_stacked() then plans each day; a missing
+    reserve price plans as 0 (no reserve offered). headroom=False drops the
+    state-of-charge headroom rows (an upper bound; see Reserve).
+
     A day is idle (no trades, charge kept) if its real prices or its plan are
     incomplete. Returns one row per period, UTC index, with columns
-    date, charge_mw, discharge_mw, soc_mwh, idle.
+    date, charge_mw, discharge_mw, soc_mwh, reserve_low_mw, reserve_high_mw, idle.
     """
     if strategy not in ("lp", "naive"):
         raise ValueError(f"unknown strategy {strategy!r}")
+    if reserve_plan is not None and strategy != "lp":
+        raise ValueError("only the LP can stack frequency response")
     plan_days = dict(iter(by_day(plan_prices, tz))) if plan_prices is not None else {}
     frames = []
     soc = soc_start
     for date, day in by_day(prices, tz):
         p = day.to_numpy(dtype=float)
         plan = plan_days[date].to_numpy(dtype=float) if plan_prices is not None else p
+        r_low = r_high = np.zeros(len(p))
         if np.isnan(p).any() or np.isnan(plan).any():
             c = d = np.zeros(len(p))
             s = np.full(len(p), soc)
+        elif reserve_plan is not None:
+            value = 0.0 if stored_value is None else float(stored_value.get(date, 0.0))
+            offer = reserve_plan.reindex(day.index.tz_convert("UTC"))
+            reserve = Reserve(offer["low"].fillna(0.0).to_numpy(), offer["high"].fillna(0.0).to_numpy(),
+                              offer["block"].to_numpy(), headroom=headroom)
+            c, d, s, r_low, r_high, _ = optimise_stacked(plan, reserve, dt, deg_cost, soc_start=soc,
+                                                         soc_end=None, terminal_value=value,
+                                                         battery=battery)
         elif strategy == "lp":
             value = 0.0 if stored_value is None else float(stored_value.get(date, 0.0))
             c, d, s, _ = optimise(plan, dt, deg_cost, soc_start=soc, soc_end=None,
@@ -86,6 +104,7 @@ def schedule_year(prices: pd.Series, strategy: str = "lp", deg_cost: float = DEG
             c, d, s, _ = naive_schedule(p, dt, deg_cost, soc_start=soc, battery=battery)
         soc = s[-1]
         frames.append(pd.DataFrame({"date": date, "charge_mw": c, "discharge_mw": d, "soc_mwh": s,
+                                    "reserve_low_mw": r_low, "reserve_high_mw": r_high,
                                     "idle": np.isnan(p).any() or np.isnan(plan).any()},
                                    index=day.index.tz_convert("UTC")))
     return pd.concat(frames)

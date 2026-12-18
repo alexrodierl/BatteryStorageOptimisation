@@ -76,3 +76,15 @@ def test_flat_days_earn_nothing():
 def test_unknown_strategy_is_refused():
     with pytest.raises(ValueError, match="unknown strategy"):
         sens.annual_net_revenue(sens.Scenario(strategy="clairvoyant"), two_days())
+
+
+def test_reserve_plan_is_yesterdays_price_for_the_forecast():
+    index = pd.date_range("2025-01-01", periods=96, freq="30min", tz="UTC")
+    dc = pd.DataFrame({"low": np.r_[np.full(48, 2.0), np.full(48, 6.0)], "high": 1.0,
+                       "block": np.arange(96) // 8}, index=index)
+    plan = sens.reserve_plan(dc, "forecast")
+    assert plan["low"].iloc[:48].isna().all()                   # no yesterday on day 1
+    assert (plan["low"].iloc[48:] == 2.0).all()                 # day 2 plans on day 1's price
+    pd.testing.assert_series_equal(plan["block"], dc["block"])  # block boundaries are known
+    assert sens.reserve_plan(dc, "perfect foresight") is dc
+

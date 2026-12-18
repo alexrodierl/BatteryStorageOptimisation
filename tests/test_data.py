@@ -4,8 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from data import (MAX_GAP_FILL, by_day, clean_prices, fetch_prices, omie_day_series, parse_omie_day,
-                  prices_for_day, save_cache)
+from data import (MAX_GAP_FILL, by_day, clean_dc_blocks, clean_prices, fetch_dc_prices, fetch_prices,
+                  omie_day_series, parse_omie_day, prices_for_day, reserve_on_grid, save_cache)
 
 
 def raw_rows(prices, start="2025-01-01T00:00Z", provider="APXMIDP", volume=100.0):
@@ -144,3 +144,43 @@ def test_by_day_uses_the_requested_time_zone():
     s = pd.Series(1.0, index=index)
     assert by_day(s, "Europe/Madrid").ngroups == 1
     assert by_day(s).ngroups == 2                 # 23:00 UTC is still the 14th in London
+
+
+# ---------------------------------------------------------------------------
+# Dynamic Containment (NESO EAC results)
+# ---------------------------------------------------------------------------
+def dc_records(starts, low, high):
+    return pd.DataFrame([{"auctionProduct": product, "deliveryStart": s, "clearingPrice": str(p)}
+                         for s, lo, hi in zip(starts, low, high)
+                         for product, p in (("DCL", lo), ("DCH", hi))])
+
+
+def test_dc_blocks_are_one_row_per_block_with_low_and_high():
+    blocks = clean_dc_blocks(dc_records(["2025-01-01T03:00:00", "2024-12-31T23:00:00"], [4.0, 2.5], [1.0, 3.0]))
+    assert list(blocks.columns) == ["low", "high"] and blocks.index.tz is not None
+    assert blocks.index[0] == pd.Timestamp("2024-12-31 23:00", tz="UTC")       # sorted
+    assert blocks.loc[pd.Timestamp("2025-01-01 03:00", tz="UTC"), "low"] == 4.0
+
+
+def test_duplicate_dc_prices_are_refused():
+    with pytest.raises(ValueError):
+        clean_dc_blocks(dc_records(["2025-01-01T03:00:00"] * 2, [4.0, 5.0], [1.0, 1.0]))
+
+
+def test_reserve_on_grid_follows_block_lengths_including_clock_change():
+    # A 5-hour block on the night the clocks go back: it runs until the next block starts.
+    blocks = clean_dc_blocks(dc_records(["2025-10-25T22:00:00", "2025-10-26T03:00:00"], [1.0, 5.0], [7.0, 5.0]))
+    grid = pd.date_range("2025-10-25 21:30", "2025-10-26 07:30", freq="30min", tz="UTC")
+    r = reserve_on_grid(blocks, grid)
+    assert np.isnan(r["low"].iloc[0]) and r["block"].iloc[0] == -1             # before the first block
+    five_hours = r.loc["2025-10-25 22:00":"2025-10-26 02:30"]
+    assert len(five_hours) == 10 and (five_hours["low"] == 1.0).all() and five_hours["block"].nunique() == 1
+    assert (r.loc["2025-10-26 03:00":"2025-10-26 06:30", "low"] == 5.0).all()
+    assert np.isnan(r["low"].iloc[-1])                                        # last block is 4 hours
+
+
+def test_committed_dc_cache_covers_2025():
+    # data/prices_dc.csv is committed so results reproduce offline: every half-hour has a price.
+    r = fetch_dc_prices("2025-01-01", "2026-01-01")
+    assert len(r) == 17520 and not r[["low", "high"]].isna().any().any()
+    assert (r["block"] >= 0).all()

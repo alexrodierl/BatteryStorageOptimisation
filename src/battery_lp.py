@@ -13,6 +13,7 @@ Requires: see requirements.txt
 """
 
 import argparse
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -33,6 +34,8 @@ DT = 1.0             # default period length, hours: 1 for the sample day.
 DT_GB = 0.5
 DEGRADATION_COST = load_section("dispatch", ["degradation_cost"])["degradation_cost"]
                           # GBP per MWh discharged (grid side): wear on the cells
+RESERVE_DURATION_H = load_section("reserve", ["duration_h"])["duration_h"]
+                          # hours the battery must sustain its full reserved power
 
 RESULTS = Path(__file__).resolve().parent.parent / "results"
 
@@ -150,18 +153,27 @@ def stored_energy_value(prices: np.ndarray, dt: float = DT, deg_cost: float = DE
 
 
 def _solve(prices: np.ndarray, dt: float, deg_cost: float, soc_start: float,
-           soc_end: float | None, terminal_value: float, battery: Battery):
-    """Build and solve the LP described in optimise(); returns scipy's OptimizeResult."""
+           soc_end: float | None, terminal_value: float, battery: Battery,
+           reserve: "Reserve | None" = None):
+    """
+    Build and solve the LP described in optimise(), or with `reserve` the stacked LP
+    described in optimise_stacked(); returns scipy's OptimizeResult.
+    """
     T = len(prices)
-    C, D, S = 0, T, 2 * T             # where each block starts inside x
+    C, D, S = 0, T, 2 * T             # where each block starts inside x; the reserve
+                                      # blocks (stacked LP) follow at 3T and 4T
+    n_var = 5 * T if reserve is not None else 3 * T
 
     # Objective: minimise  sum p_t*c_t*dt + (deg_cost - p_t)*d_t*dt - terminal_value*s_{T-1}
+    #            (stacked: also minus the availability payments  pi_t * r_t * dt)
     cost = np.concatenate([prices * dt, (deg_cost - prices) * dt, np.zeros(T)])
     cost[S + T - 1] = -terminal_value
+    if reserve is not None:
+        cost = np.concatenate([cost, -reserve.low * dt, -reserve.high * dt])
 
     # Equality constraints  A_eq @ x = b_eq   (T balance rows + optional terminal row)
     n_rows = T + (soc_end is not None)
-    A_eq = np.zeros((n_rows, 3 * T))
+    A_eq = np.zeros((n_rows, n_var))
     b_eq = np.zeros(n_rows)
     for t in range(T):
         # s_t - s_{t-1} - eta_c*dt*c_t + (dt/eta_d)*d_t = 0
@@ -178,11 +190,136 @@ def _solve(prices: np.ndarray, dt: float, deg_cost: float, soc_start: float,
 
     p_max, e_max = battery.power_mw, battery.energy_mwh
     bounds = [(0, p_max)] * T + [(0, p_max)] * T + [(0, e_max)] * T
+    A_ub = b_ub = None
+    if reserve is not None:
+        bounds += [(0, p_max)] * (2 * T)
+        A_block = block_rows(reserve.blocks)
+        A_eq, b_eq = np.vstack([A_eq, A_block]), np.concatenate([b_eq, np.zeros(len(A_block))])
+        A_ub, b_ub = reserve_power_rows(T, battery)
+        if reserve.headroom:
+            A_h, b_h = reserve_headroom(T, soc_start, reserve.duration_h, battery)
+            A_ub, b_ub = np.vstack([A_ub, A_h]), np.concatenate([b_ub, b_h])
 
-    res = linprog(cost, A_eq=A_eq, b_eq=b_eq, bounds=bounds, method="highs")
+    res = linprog(cost, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=b_eq, bounds=bounds, method="highs")
     if not res.success:
         raise RuntimeError(res.message)
     return res
+
+
+# ---------------------------------------------------------------------------
+# 3b. Revenue stacking: arbitrage plus frequency-response availability
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Reserve:
+    """
+    One day of a frequency-response service (GB Dynamic Containment) as the LP sees it.
+
+    low:  availability price of DC Low, GBP per MW per hour. The battery must be ready
+          to DISCHARGE its reserved power r_low when frequency falls.
+    high: availability price of DC High, GBP per MW per hour. The battery must be ready
+          to CHARGE at its reserved power r_high when frequency rises.
+    blocks: contract block of each period (equal ids = same block). DC is bought in
+          4-hour EFA blocks, so the reserved power is constant within a block.
+    duration_h: hours the battery must be able to sustain its full reserved power.
+    headroom: False leaves out the state-of-charge headroom rows. The LP is then a
+          relaxation (reserve competes for power only), so its profit is an upper bound.
+    """
+    low: np.ndarray
+    high: np.ndarray
+    blocks: np.ndarray
+    duration_h: float = RESERVE_DURATION_H
+    headroom: bool = True
+
+    def __post_init__(self) -> None:
+        if not len(self.low) == len(self.high) == len(self.blocks):
+            raise ValueError("low, high and blocks must have one value per period")
+
+
+def reserve_revenue(price: np.ndarray, reserved_mw: np.ndarray, dt: float) -> float:
+    """Availability payment, GBP:  sum_t price_t * r_t * dt  (price in GBP per MW per hour)."""
+    return float(np.sum(price * reserved_mw * dt))
+
+
+def optimise_stacked(prices: np.ndarray, reserve: Reserve, dt: float = DT,
+                     deg_cost: float = DEGRADATION_COST, soc_start: float | None = None,
+                     soc_end: float | None | Literal["start"] = "start",
+                     terminal_value: float = 0.0, battery: Battery = DEFAULT_BATTERY,
+                     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
+    """
+    Arbitrage and frequency-response availability in one LP. Each period the battery
+    splits its power between trading (c_t, d_t) and reserved availability (r_low_t,
+    r_high_t). Variables x = [c, d, s, r_low, r_high], each of length T.
+
+    Maximise   sum_t ( p_t (d_t - c_t) - k d_t + pi_low_t r_low_t + pi_high_t r_high_t ) dt
+    subject to the energy balance and limits of optimise(), and
+        d_t + r_low_t  <= P      power: a full DC Low call adds r_low_t to the discharge
+        c_t + r_high_t <= P      power: a full DC High call adds r_high_t to the charge
+        r_t = r_{t-1}            when t and t-1 are in the same contract block
+        state-of-charge headroom (reserve_headroom(), TODO (Alex)): the battery must hold
+        enough energy to deliver r_low_t, and enough empty room to absorb r_high_t, for
+        duration_h hours, at every moment of period t.
+
+    Availability is paid for being ready; the energy actually delivered when frequency
+    moves is small and is not modelled (TECHNICAL_DEBT.md). soc_start, soc_end and
+    terminal_value work as in optimise(). Returns (c, d, s, r_low, r_high, profit) with
+    profit = trading profit after wear + availability payments.
+    """
+    start = battery.soc_0 if soc_start is None else soc_start
+    end = start if soc_end == "start" else soc_end
+    res = _solve(prices, dt, deg_cost, start, end, terminal_value, battery, reserve)
+    T = len(prices)
+    x = np.round(res.x, 6) + 0.0
+    c, d, s, r_low, r_high = (x[i * T:(i + 1) * T] for i in range(5))
+    profit = (schedule_profit(prices, c, d, dt, deg_cost) + reserve_revenue(reserve.low, r_low, dt)
+              + reserve_revenue(reserve.high, r_high, dt))
+    return c, d, s, r_low, r_high, profit
+
+
+def reserve_power_rows(T: int, battery: Battery = DEFAULT_BATTERY) -> tuple[np.ndarray, np.ndarray]:
+    """A @ x <= b for  d_t + r_low_t <= P  and  c_t + r_high_t <= P  (2T rows)."""
+    C, D, RL, RH = 0, T, 3 * T, 4 * T
+    A = np.zeros((2 * T, 5 * T))
+    for t in range(T):
+        A[t, D + t] = A[t, RL + t] = 1.0
+        A[T + t, C + t] = A[T + t, RH + t] = 1.0
+    return A, np.full(2 * T, battery.power_mw)
+
+
+def block_rows(blocks: np.ndarray) -> np.ndarray:
+    """A_eq rows  r_t - r_{t-1} = 0  for r_low and r_high wherever period t continues a block."""
+    T = len(blocks)
+    RL, RH = 3 * T, 4 * T
+    same = [t for t in range(1, T) if blocks[t] == blocks[t - 1]]
+    A = np.zeros((2 * len(same), 5 * T))
+    for i, t in enumerate(same):
+        for j, start in enumerate((RL, RH)):
+            A[2 * i + j, start + t] = 1.0
+            A[2 * i + j, start + t - 1] = -1.0
+    return A
+
+
+def reserve_headroom(T: int, soc_start: float, duration_h: float,
+                     battery: Battery = DEFAULT_BATTERY) -> tuple[np.ndarray, np.ndarray]:
+    """
+    TODO (Alex): the state-of-charge headroom for reserved power. Return (A, b) with
+    A @ x <= b, where x = [c, d, s, r_low, r_high] has 5T entries; s_t starts at index
+    2T + t, r_low_t at 3T + t and r_high_t at 4T + t.
+
+    The maths (docs/REPORT.md section 3.7 and the Stage 9 pull request explain it):
+      * Delivering r_low_t for duration_h hours takes  r_low_t * duration_h / eta_d  MWh
+        out of the store, so that much must be IN the store.
+      * Absorbing r_high_t for duration_h hours puts  eta_c * r_high_t * duration_h  MWh
+        into the store, so that much ROOM must be free below energy_mwh.
+      * Both must hold at every moment of period t. Within a period the charge moves in a
+        straight line from s_{t-1} to s_t, so it is enough to check both ends.
+      * s_{-1} is soc_start, a number, not a variable: for t = 0 that term moves to b.
+
+    Hint: four rows per period (4T rows). Write each condition with every variable on
+    the left and constants on the right, e.g.  (duration_h / eta_d) r_low_t - s_t <= 0.
+    battery.eta_c, battery.eta_d and battery.energy_mwh give the constants. The tests in
+    tests/test_battery_lp.py marked xfail check your rows; remove the marks once they pass.
+    """
+    raise NotImplementedError("reserve_headroom is a TODO (Alex): see its docstring")
 
 
 # ---------------------------------------------------------------------------

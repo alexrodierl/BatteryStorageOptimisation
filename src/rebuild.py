@@ -25,6 +25,7 @@ STEPS = (                                  # script and its arguments, in run or
     ("finance.py",),                       # NPV, IRR, payback, LCOS, P(NPV > 0)
     ("sensitivity.py",),                   # tornado and break-evens
     ("markets.py",),                       # GB against Spain
+    ("stacking.py",),                      # arbitrage plus Dynamic Containment
     ("price_summary.py",),                 # price statistics (printed only)
 )
 

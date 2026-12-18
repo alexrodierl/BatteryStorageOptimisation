@@ -138,3 +138,18 @@ def test_npv_distribution_views():
     expected = -10_000_000 + 2_000_000 * (1 - 1.1 ** -10) / 0.1
     assert independent.mean() == pytest.approx(expected, abs=100_000)
     assert repeated.mean() == pytest.approx(expected, abs=300_000)
+
+
+def test_trading_year_adds_reserve_payments_to_net_revenue():
+    index = pd.date_range("2025-01-01", periods=4, freq="30min", tz="UTC")
+    prices = pd.Series([10.0, 20.0, 50.0, 60.0], index=index)
+    schedule = pd.DataFrame({"charge_mw": [10.0, 0.0, 0.0, 0.0], "discharge_mw": [0.0, 0.0, 0.0, 9.0],
+                             "reserve_low_mw": [0.0, 50.0, 20.0, 0.0],
+                             "reserve_high_mw": [40.0, 50.0, 0.0, 0.0]}, index=index)
+    dc = pd.DataFrame({"low": [3.0, 3.0, 4.0, 4.0], "high": [2.0, 2.0, 1.0, 1.0]}, index=index)
+    t = trading_year(prices, schedule, reserve_prices=dc)
+    expected = (3.0 * 50 + 4.0 * 20 + 2.0 * 40 + 2.0 * 50) * m.DT_GB
+    assert t.reserve_revenue == pytest.approx(expected)
+    assert t.arbitrage_revenue == pytest.approx(60.0 * 9 * m.DT_GB - 10.0 * 10 * m.DT_GB)
+    assert t.net_revenue == pytest.approx(t.arbitrage_revenue + expected)
+    assert trading_year(prices, schedule).reserve_revenue == 0.0      # no prices, no payment

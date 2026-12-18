@@ -109,3 +109,40 @@ def test_between_uses_gb_days_and_excludes_the_end():
     part = between(s, "2025-03-30", "2025-03-31")
     assert len(part) == 46
     assert set(local_dates(part.index).astype(str)) == {"2025-03-30"}
+
+
+# ---------------------------------------------------------------------------
+# Other markets: Spain's quarter-hours in Madrid time
+# ---------------------------------------------------------------------------
+ES_TZ = "Europe/Madrid"
+
+
+def quarter_hours(start: str, days: int, seed: int = 0) -> pd.Series:
+    index = pd.date_range(start, periods=days * 96, freq="15min", tz="UTC")
+    hours = index.hour + index.minute / 60
+    rng = np.random.default_rng(seed)
+    return pd.Series(50 + 40 * np.cos(2 * np.pi * hours / 24) + rng.normal(0, 3, len(index)), index=index)
+
+
+def test_quarter_hours_get_96_slot_effects():
+    model = PriceRegression.fit(quarter_hours("2025-01-01", 20), horizon=1, tz=ES_TZ)
+    assert sum(c.startswith("slot_") for c in model.columns) == 96 and model.tz == ES_TZ
+
+
+def test_spanish_forecast_never_sees_the_day_it_forecasts():
+    # Madrid's clocks go back on 26 October 2025 too; change every price from that Madrid day on.
+    s = quarter_hours("2025-10-01", 40)
+    unknown_from = np.datetime64("2025-10-26")
+    changed = s.where(local_dates(s.index, ES_TZ) < unknown_from, s + 1000.0)
+    model = PriceRegression.fit(s, horizon=1, tz=ES_TZ)
+    day = local_dates(s.index, ES_TZ) == unknown_from
+    for f in (lambda x: model.predict(x), lambda x: naive_forecast(x, ES_TZ)):
+        np.testing.assert_allclose(f(s)[day], f(changed)[day])
+
+
+def test_year_uses_the_market_time_zone():
+    # 23:30 UTC on 31 December 2024 is already 2025 in Madrid, not in London.
+    s = quarter_hours("2024-12-31", 2)
+    first = year(s, 2025, ES_TZ).index[0]
+    assert first == pd.Timestamp("2024-12-31 23:00", tz="UTC")
+    assert year(s, 2025).index[0] == pd.Timestamp("2025-01-01 00:00", tz="UTC")

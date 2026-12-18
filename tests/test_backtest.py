@@ -144,3 +144,33 @@ def test_mean_price_rule_is_above_the_shadow_price_on_a_shaped_day():
 def test_unknown_value_method_is_refused():
     with pytest.raises(ValueError, match="unknown method"):
         next_day_value(series(DAY_3), method="median")
+
+
+def flat_reserve(prices: pd.Series, low: float, high: float) -> pd.DataFrame:
+    """DC prices on the same grid, in 4-hour blocks."""
+    block = (np.arange(len(prices)) // 8).astype(np.int64)
+    return pd.DataFrame({"low": low, "high": high, "block": block}, index=prices.index)
+
+
+def test_stacked_year_reserves_power_and_respects_limits():
+    prices = series(DAY_1, DAY_2, DAY_3)
+    schedule = schedule_year(prices, "lp", reserve_plan=flat_reserve(prices, 5.0, 3.0), headroom=False)
+    b = m.DEFAULT_BATTERY
+    assert (schedule["reserve_low_mw"] > 0).any() and (schedule["reserve_high_mw"] > 0).any()
+    assert (schedule["discharge_mw"] + schedule["reserve_low_mw"] <= b.power_mw + TOL).all()
+    assert (schedule["charge_mw"] + schedule["reserve_high_mw"] <= b.power_mw + TOL).all()
+    assert schedule["soc_mwh"].between(-TOL, b.energy_mwh + TOL).all()
+
+
+def test_free_reserve_gives_the_arbitrage_schedule():
+    prices = series(DAY_1, DAY_2, DAY_3)
+    plain = daily_summary(prices, schedule_year(prices, "lp"))["profit"].sum()
+    stacked = schedule_year(prices, "lp", reserve_plan=flat_reserve(prices, 0.0, 0.0), headroom=False)
+    assert daily_summary(prices, stacked)["profit"].sum() == pytest.approx(plain, rel=1e-6)
+    assert (schedule_year(prices, "lp")[["reserve_low_mw", "reserve_high_mw"]] == 0).all().all()
+
+
+def test_only_the_lp_can_stack_reserve():
+    prices = series(DAY_3)
+    with pytest.raises(ValueError):
+        schedule_year(prices, "naive", reserve_plan=flat_reserve(prices, 5.0, 3.0))

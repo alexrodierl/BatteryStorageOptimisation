@@ -14,7 +14,6 @@ The owner, Alex, writes significant parts of the code to learn. Where a function
 CLAUDE.md              these rules
 README.md              what the project does and how to run it
 TECHNICAL_DEBT.md      known issues worth fixing later
-MORNING_SUMMARY.md     hand-over notes for the overnight Stage 5 to 8 pull requests
 pyproject.toml         pytest configuration
 requirements.txt       runtime and test dependencies, pinned
 .github/workflows/     CI: the tests on every pull request
@@ -28,7 +27,7 @@ docs/
   REPORT.md            the research write-up
   dashboard.png        screenshot of app/dashboard.py for the README
 src/                   all model code
-data/                  cleaned price CSVs, GB and Spain (cache written by src/data.py)
+data/                  cleaned price CSVs: GB, Spain and GB Dynamic Containment (cache written by src/data.py)
 tests/                 pytest tests, one test file per module in src/ and app/
 results/               charts and outputs referenced from README or docs
 ```
@@ -48,7 +47,8 @@ python src/forecast.py                # fit forecasts on 2024, MAE on 2025, resu
 python src/uncertainty.py             # forecast-then-optimise and Monte Carlo, results/
 python src/finance.py                 # NPV, IRR, payback, LCOS, P(NPV > 0), results/
 python src/sensitivity.py             # tornado chart and break-even capex and spread, results/
-python src/markets.py                 # GB against Spain, 2025, results/
+python src/markets.py                 # GB against Spain, 2025, perfect foresight and forecast, results/
+python src/stacking.py                # arbitrage plus Dynamic Containment, revenue by source, NPV, results/
 python src/price_summary.py           # statistics for a year of GB prices
 python src/rebuild.py                 # empty results/ and rebuild every result and chart (about 1 minute)
 streamlit run app/dashboard.py        # interactive dashboard in the browser
