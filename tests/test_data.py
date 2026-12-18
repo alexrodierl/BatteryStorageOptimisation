@@ -4,7 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from data import MAX_GAP_FILL, clean_prices, fetch_prices, prices_for_day, save_cache
+from data import (MAX_GAP_FILL, by_day, clean_dc_blocks, clean_prices, fetch_dc_prices, fetch_prices,
+                  omie_day_series, parse_omie_day, prices_for_day, reserve_on_grid, save_cache)
 
 
 def raw_rows(prices, start="2025-01-01T00:00Z", provider="APXMIDP", volume=100.0):
@@ -95,3 +96,91 @@ def test_fetch_uses_cache_without_downloading(tmp_path, monkeypatch):
 
     out = fetch_prices("2025-01-01", "2025-01-02", cache_path=path)
     pd.testing.assert_series_equal(out, s, check_freq=False, check_names=False)
+
+
+# --- Spain (OMIE) ----------------------------------------------------------
+
+def omie_text(date: str, prices) -> str:
+    y, mth, d = date.split("-")
+    rows = [f"{y};{mth};{d};{i + 1};{p};{p};" for i, p in enumerate(prices)]
+    return "MARGINALPDBC;\n" + "\n".join(rows) + "\n*\n"
+
+
+def test_parse_omie_reads_spanish_column():
+    text = "MARGINALPDBC;\n2025;01;15;1;10.0;132.4;\n2025;01;15;2;11.0;122.4;\n*\n"
+    date, prices = parse_omie_day(text)
+    assert date == pd.Timestamp("2025-01-15")
+    np.testing.assert_array_equal(prices, [132.4, 122.4])
+
+
+def test_parse_omie_refuses_empty_or_shuffled_files():
+    with pytest.raises(ValueError, match="no price rows"):
+        parse_omie_day("MARGINALPDBC;\n*\n")
+    with pytest.raises(ValueError, match="out of order"):
+        parse_omie_day("2025;01;15;2;1;1;\n2025;01;15;1;1;1;\n")
+
+
+@pytest.mark.parametrize("date, periods, quarters", [
+    ("2025-01-15", 24, 96),        # hourly, normal day: each hour repeated four times
+    ("2025-03-30", 23, 92),        # hourly, clocks forward
+    ("2025-10-15", 96, 96),        # quarter-hourly
+    ("2025-10-26", 100, 100),      # quarter-hourly, clocks back
+])
+def test_omie_day_series_fills_the_local_day(date, periods, quarters):
+    s = omie_day_series(*parse_omie_day(omie_text(date, np.arange(periods, dtype=float))))
+    assert len(s) == quarters
+    assert s.index[0] == pd.Timestamp(date, tz="Europe/Madrid").tz_convert("UTC")
+    if periods < quarters:
+        np.testing.assert_array_equal(s.iloc[:8], [0, 0, 0, 0, 1, 1, 1, 1])
+
+
+def test_omie_day_with_the_wrong_number_of_periods_is_refused():
+    with pytest.raises(ValueError, match="periods for a"):
+        omie_day_series(pd.Timestamp("2025-01-15"), np.zeros(30))
+
+
+def test_by_day_uses_the_requested_time_zone():
+    index = pd.date_range("2025-01-14T23:00Z", periods=96, freq="15min")
+    s = pd.Series(1.0, index=index)
+    assert by_day(s, "Europe/Madrid").ngroups == 1
+    assert by_day(s).ngroups == 2                 # 23:00 UTC is still the 14th in London
+
+
+# ---------------------------------------------------------------------------
+# Dynamic Containment (NESO EAC results)
+# ---------------------------------------------------------------------------
+def dc_records(starts, low, high):
+    return pd.DataFrame([{"auctionProduct": product, "deliveryStart": s, "clearingPrice": str(p)}
+                         for s, lo, hi in zip(starts, low, high)
+                         for product, p in (("DCL", lo), ("DCH", hi))])
+
+
+def test_dc_blocks_are_one_row_per_block_with_low_and_high():
+    blocks = clean_dc_blocks(dc_records(["2025-01-01T03:00:00", "2024-12-31T23:00:00"], [4.0, 2.5], [1.0, 3.0]))
+    assert list(blocks.columns) == ["low", "high"] and blocks.index.tz is not None
+    assert blocks.index[0] == pd.Timestamp("2024-12-31 23:00", tz="UTC")       # sorted
+    assert blocks.loc[pd.Timestamp("2025-01-01 03:00", tz="UTC"), "low"] == 4.0
+
+
+def test_duplicate_dc_prices_are_refused():
+    with pytest.raises(ValueError):
+        clean_dc_blocks(dc_records(["2025-01-01T03:00:00"] * 2, [4.0, 5.0], [1.0, 1.0]))
+
+
+def test_reserve_on_grid_follows_block_lengths_including_clock_change():
+    # A 5-hour block on the night the clocks go back: it runs until the next block starts.
+    blocks = clean_dc_blocks(dc_records(["2025-10-25T22:00:00", "2025-10-26T03:00:00"], [1.0, 5.0], [7.0, 5.0]))
+    grid = pd.date_range("2025-10-25 21:30", "2025-10-26 07:30", freq="30min", tz="UTC")
+    r = reserve_on_grid(blocks, grid)
+    assert np.isnan(r["low"].iloc[0]) and r["block"].iloc[0] == -1             # before the first block
+    five_hours = r.loc["2025-10-25 22:00":"2025-10-26 02:30"]
+    assert len(five_hours) == 10 and (five_hours["low"] == 1.0).all() and five_hours["block"].nunique() == 1
+    assert (r.loc["2025-10-26 03:00":"2025-10-26 06:30", "low"] == 5.0).all()
+    assert np.isnan(r["low"].iloc[-1])                                        # last block is 4 hours
+
+
+def test_committed_dc_cache_covers_2025():
+    # data/prices_dc.csv is committed so results reproduce offline: every half-hour has a price.
+    r = fetch_dc_prices("2025-01-01", "2026-01-01")
+    assert len(r) == 17520 and not r[["low", "high"]].isna().any().any()
+    assert (r["block"] >= 0).all()

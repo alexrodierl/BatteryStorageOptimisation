@@ -1,0 +1,285 @@
+"""
+Stage 7: how sensitive is the investment case, and when does storage pay?
+
+Run:  python src/sensitivity.py     (GB 2025, revenue from the LP planned on the forecast)
+
+1. Tornado. NPV with each input moved to a low and a high value, the others at base.
+   Capex and the discount rate only change the cash flows; efficiency, the LP's wear
+   charge, duration and price volatility change the schedule, so the whole Stage 5
+   pipeline (fit the forecast, plan on it, settle at real prices) is re-run.
+
+2. Break-evens. NPV is linear in capex (capex, fixed O&M and augmentation all scale
+   with it), so the break-even capex solves NPV = 0 exactly. For prices, volatility is
+   scaled about each day's mean,
+       p'_t = m_D + f * (p_t - m_D),      m_D = mean price of GB day D,
+   which keeps every day's average price and multiplies every daily spread
+   (max - min) by f. The break-even f* solves NPV(f) = 0 and gives the break-even
+   average daily spread f* x (2025 average spread).
+
+Writes results/tornado_2025.png, results/break_even_2025.png and results/sensitivity_2025.csv.
+"""
+
+from dataclasses import dataclass, replace
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy.optimize import brentq
+
+from backtest import schedule_year
+from battery import DEFAULT_BATTERY, Battery
+from battery_lp import DEGRADATION_COST, RESULTS
+from data import fetch_dc_prices, fetch_prices
+from finance import (FinanceAssumptions, TradingYear, capex, cash_flows, load_assumptions, npv,
+                     trading_year)
+from forecast import TEST_YEAR, TRAIN_YEAR, lagged, local_dates, year
+from price_summary import daily_spread
+from uncertainty import plans
+
+STRATEGIES = ("forecast", "perfect foresight")
+CAPEX_RANGE = (0.75, 1.25)               # x base capex (BNEF regional spread is wider)
+DISCOUNT_RANGE = (0.06, 0.10)            # real discount rate
+EFFICIENCY_RANGE = (0.85, 0.95)          # round trip
+WEAR_RANGE = (5.0, 20.0)                 # LP wear charge, GBP/MWh discharged
+DURATIONS_H = (1.0, 4.0)                 # hours at the base power
+VOLATILITY_RANGE = (0.75, 1.25)          # x every daily spread
+VOLATILITY_GRID = (0.75, 1.0, 1.5, 2.0, 2.5, 3.0)
+VOLATILITY_SEARCH = (1.0, 6.0)           # bracket for the break-even spread factor
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """
+    Everything that changes the battery's schedule (and so its revenue).
+
+    reserve_factor scales TEST_YEAR's Dynamic Containment prices: 0 is arbitrage only
+    (the Stage 5 to 7 case), 1 stacks DC at 2025 prices, 0.5 at half of them.
+    headroom=False drops the reserve's state-of-charge rows (an upper bound; see Reserve).
+    """
+    battery: Battery = DEFAULT_BATTERY
+    deg_cost: float = DEGRADATION_COST
+    volatility: float = 1.0
+    strategy: str = "forecast"
+    reserve_factor: float = 0.0
+    headroom: bool = True
+
+
+def scale_volatility(prices: pd.Series, factor: float) -> pd.Series:
+    """p' = daily mean + factor * (p - daily mean), by GB calendar day."""
+    days = local_dates(prices.index)
+    mean = prices.groupby(days).transform("mean")
+    return mean + factor * (prices - mean)
+
+
+@lru_cache(maxsize=None)
+def price_history() -> pd.Series:
+    """TRAIN_YEAR and TEST_YEAR GB prices, read once (from the cache in data/)."""
+    return fetch_prices(f"{TRAIN_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
+
+
+@lru_cache(maxsize=None)
+def reserve_history() -> pd.DataFrame:
+    """TEST_YEAR Dynamic Containment prices on the GB half-hour grid (cache in data/)."""
+    return fetch_dc_prices(f"{TEST_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
+
+
+def reserve_plan(reserve: pd.DataFrame, strategy: str) -> pd.DataFrame:
+    """
+    The DC prices the LP plans on. Perfect foresight: the clearing prices. Forecast:
+    yesterday's price for the same half-hour (persistence), which is known when day D
+    is planned; the block boundaries are fixed in advance and kept. A price with no
+    yesterday (1 January) plans as 0.
+    """
+    if strategy == "perfect foresight":
+        return reserve
+    return reserve.assign(**{side: lagged(reserve[side], days=1, horizon=1) for side in ("low", "high")})
+
+
+def annual_trading(scenario: Scenario, history: pd.Series | None = None) -> TradingYear:
+    """
+    TEST_YEAR trading under a scenario, settled at the real prices. With the "forecast"
+    strategy the regression is refitted on the scaled TRAIN_YEAR prices and the LP plans
+    on it; "perfect foresight" plans on the real prices. With reserve_factor > 0 the LP
+    also stacks Dynamic Containment (prices scaled by the factor; see reserve_plan()).
+    """
+    if scenario.strategy not in STRATEGIES:
+        raise ValueError(f"unknown strategy {scenario.strategy!r}")
+    history = scale_volatility(price_history() if history is None else history, scenario.volatility)
+    prices = year(history, TEST_YEAR)
+    plan = plans(history)["regression forecast"] if scenario.strategy == "forecast" else None
+    reserve = offer = None
+    if scenario.reserve_factor > 0:
+        dc = reserve_history()
+        reserve = dc.assign(low=dc["low"] * scenario.reserve_factor,
+                            high=dc["high"] * scenario.reserve_factor)
+        offer = reserve_plan(reserve, scenario.strategy)
+    schedule = schedule_year(prices, "lp", scenario.deg_cost, plan_prices=plan,
+                             battery=scenario.battery, reserve_plan=offer,
+                             headroom=scenario.headroom)
+    return trading_year(prices, schedule, reserve_prices=reserve)
+
+
+def annual_net_revenue(scenario: Scenario, history: pd.Series | None = None) -> float:
+    """TEST_YEAR net revenue (arbitrage sales - purchases, plus any reserve payments), GBP."""
+    return annual_trading(scenario, history).net_revenue
+
+
+_trading = lru_cache(maxsize=None)(annual_trading)        # runs on the cached history only
+
+
+def _revenue(scenario: Scenario) -> float:
+    return _trading(scenario).net_revenue
+
+
+def project_npv(a: FinanceAssumptions, scenario: Scenario = Scenario()) -> float:
+    """NPV of the base finance case with the revenue of `scenario`."""
+    return npv(a.discount_rate, cash_flows(a, _revenue(scenario), scenario.battery))
+
+
+def tornado(a: FinanceAssumptions) -> pd.DataFrame:
+    """NPV at the low and high value of each input; sorted by swing, largest first."""
+    base_battery = DEFAULT_BATTERY
+    cases = {
+        "capex": (f"{CAPEX_RANGE[0]:.0%} of base", f"{CAPEX_RANGE[1]:.0%} of base",
+                  (replace(a, capex_energy=a.capex_energy * CAPEX_RANGE[0],
+                           capex_power=a.capex_power * CAPEX_RANGE[0]), Scenario()),
+                  (replace(a, capex_energy=a.capex_energy * CAPEX_RANGE[1],
+                           capex_power=a.capex_power * CAPEX_RANGE[1]), Scenario())),
+        "discount rate": (f"{DISCOUNT_RANGE[0]:.0%}", f"{DISCOUNT_RANGE[1]:.0%}",
+                          (replace(a, discount_rate=DISCOUNT_RANGE[0]), Scenario()),
+                          (replace(a, discount_rate=DISCOUNT_RANGE[1]), Scenario())),
+        "round-trip efficiency": tuple(f"{e:.0%}" for e in EFFICIENCY_RANGE) + tuple(
+            (a, Scenario(battery=replace(base_battery, eta_rt=e))) for e in EFFICIENCY_RANGE),
+        "LP wear charge": tuple(f"{k:.0f} GBP/MWh" for k in WEAR_RANGE) + tuple(
+            (a, Scenario(deg_cost=k)) for k in WEAR_RANGE),
+        "duration": tuple(f"{h:.0f} h" for h in DURATIONS_H) + tuple(
+            (a, Scenario(battery=replace(base_battery, energy_mwh=base_battery.power_mw * h)))
+            for h in DURATIONS_H),
+        "price volatility": tuple(f"x{f:.2f} spreads" for f in VOLATILITY_RANGE) + tuple(
+            (a, Scenario(volatility=f)) for f in VOLATILITY_RANGE),
+    }
+    rows = []
+    for name, (low_label, high_label, low, high) in cases.items():
+        rows.append({"input": name, "low": low_label, "high": high_label,
+                     "npv_low": project_npv(*low), "npv_high": project_npv(*high)})
+    out = pd.DataFrame(rows)
+    out["swing"] = (out["npv_high"] - out["npv_low"]).abs()
+    return out.sort_values("swing", ascending=False).reset_index(drop=True)
+
+
+def break_even_capex(a: FinanceAssumptions, scenario: Scenario = Scenario()) -> float:
+    """Total capex per kW at which NPV = 0 (energy and power parts scaled together)."""
+    def at(scale: float) -> float:
+        scaled = replace(a, capex_energy=a.capex_energy * scale, capex_power=a.capex_power * scale)
+        return project_npv(scaled, scenario)
+    scale = brentq(at, 0.0, 10.0)
+    return scale * capex(a, scenario.battery) / (scenario.battery.power_mw * 1000.0)
+
+
+def break_even_volatility(a: FinanceAssumptions, strategy: str = "forecast") -> float:
+    """Spread factor f* at which NPV = 0; NaN if NPV is already positive or never turns."""
+    def at(f: float) -> float:
+        return project_npv(a, Scenario(volatility=f, strategy=strategy))
+    lo, hi = VOLATILITY_SEARCH
+    if at(lo) >= 0 or at(hi) < 0:
+        return float("nan")
+    return float(brentq(at, lo, hi, xtol=1e-3))
+
+
+# ---------------------------------------------------------------------------
+def plot_tornado(table: pd.DataFrame, base: float, title: str, path: Path) -> None:
+    """Horizontal bars from the base NPV to the low- and high-input NPVs."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    rows = table.iloc[::-1]                                   # largest swing at the top
+    y = np.arange(len(rows))
+    fig, ax = plt.subplots(figsize=(9, 4.5))
+    for i, (_, r) in enumerate(rows.iterrows()):
+        for value, label, colour in ((r["npv_low"], r["low"], "tab:blue"),
+                                     (r["npv_high"], r["high"], "tab:orange")):
+            ax.barh(i, (value - base) / 1e6, left=base / 1e6, color=colour, alpha=0.8)
+            ax.text(value / 1e6, i, f" {label} ", va="center", fontsize=7,
+                    ha="left" if value >= base else "right")
+    ax.axvline(base / 1e6, color="black", lw=1)
+    ax.axvline(0.0, color="grey", lw=1, ls="--")
+    ax.set_yticks(y, rows["input"])
+    ax.set_xlabel("NPV (GBP million, real). Blue: low input, orange: high input; "
+                  "black: base case; dashed: NPV = 0")
+    ax.set_title(title, fontsize=9)
+    _save(fig, path)
+
+
+def plot_break_even(curve: pd.DataFrame, base_capex: float, title: str, path: Path) -> None:
+    """Break-even capex against the spread factor, with the assumed capex marked."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(8, 4))
+    for strategy in STRATEGIES:
+        part = curve[curve["strategy"] == strategy]
+        ax.plot(part["average_daily_spread"], part["break_even_capex"], marker="o", label=strategy)
+    ax.axhline(base_capex, color="black", ls="--", lw=1, label=f"base capex {base_capex:.0f} GBP/kW")
+    ax.axvline(curve["average_daily_spread"][curve["volatility"] == 1.0].iloc[0], color="grey",
+               lw=1, label=f"GB {TEST_YEAR} average spread")
+    ax.set_xlabel("average daily spread, max - min (GBP/MWh)")
+    ax.set_ylabel("break-even capex (GBP/kW)")
+    ax.set_title(title, fontsize=9)
+    ax.legend(frameon=False, fontsize=8)
+    _save(fig, path)
+
+
+def _save(fig, path: Path) -> None:
+    import matplotlib.pyplot as plt
+
+    fig.tight_layout()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    print(f"Chart saved to {path}")
+
+
+def main() -> None:
+    """Tornado, break-even capex and spread for both strategies; print and save."""
+    a = load_assumptions()
+    base = project_npv(a)
+    spread = daily_spread(year(price_history(), TEST_YEAR)).mean()
+    base_kw = capex(a) / (DEFAULT_BATTERY.power_mw * 1000.0)
+    print(f"\nGB {TEST_YEAR}, base NPV {base:,.0f} GBP; average daily spread {spread:.1f} GBP/MWh")
+
+    table = tornado(a)
+    print("\nTornado (NPV, GBP)")
+    for _, r in table.iterrows():
+        print(f"  {r['input']:<22} {r['low']:>16} {r['npv_low']:>13,.0f}   "
+              f"{r['high']:>16} {r['npv_high']:>13,.0f}   swing {r['swing']:>12,.0f}")
+    plot_tornado(table, base, f"GB {TEST_YEAR}: NPV sensitivity (LP planned on the forecast)",
+                 RESULTS / f"tornado_{TEST_YEAR}.png")
+
+    print("\nBreak-evens")
+    rows = []
+    for strategy in STRATEGIES:
+        for f in VOLATILITY_GRID:
+            s = Scenario(volatility=f, strategy=strategy)
+            rows.append({"strategy": strategy, "volatility": f, "average_daily_spread": f * spread,
+                         "net_revenue": _revenue(s), "npv": project_npv(a, s),
+                         "break_even_capex": break_even_capex(a, s)})
+        f_star = break_even_volatility(a, strategy)
+        print(f"  {strategy:<18} break-even capex at {TEST_YEAR} spreads "
+              f"{break_even_capex(a, Scenario(strategy=strategy)):>6.0f} GBP/kW (base {base_kw:.0f});  "
+              f"break-even average daily spread {f_star * spread:>6.1f} GBP/MWh (x{f_star:.2f})")
+    curve = pd.DataFrame(rows)
+    print(curve.to_string(index=False, float_format=lambda x: f"{x:,.1f}"))
+    plot_break_even(curve, base_kw, f"Break-even capex against daily spread (GB {TEST_YEAR} price shape)",
+                    RESULTS / f"break_even_{TEST_YEAR}.png")
+
+    csv = RESULTS / f"sensitivity_{TEST_YEAR}.csv"
+    pd.concat([table.assign(table="tornado"), curve.assign(table="break_even")]).to_csv(
+        csv, index=False, float_format="%.2f")
+    print(f"Results saved to {csv}")
+
+
+if __name__ == "__main__":
+    main()

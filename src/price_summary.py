@@ -9,17 +9,19 @@ import sys
 
 import pandas as pd
 
-from battery_lp import DEGRADATION_COST, ETA_RT
-from data import by_day, fetch_prices
+from battery import DEFAULT_BATTERY
+from battery_lp import DEGRADATION_COST
+from data import GB_TZ, by_day, fetch_prices
+from forecast import TEST_YEAR
 
 
-def daily_spread(prices: pd.Series) -> pd.Series:
-    """Highest minus lowest price on each GB calendar day."""
-    daily = by_day(prices)
+def daily_spread(prices: pd.Series, tz: str = GB_TZ) -> pd.Series:
+    """Highest minus lowest price on each local calendar day (GB by default)."""
+    daily = by_day(prices, tz)
     return daily.max() - daily.min()
 
 
-def profitable_days(prices: pd.Series, eta_rt: float = ETA_RT,
+def profitable_days(prices: pd.Series, eta_rt: float = DEFAULT_BATTERY.eta_rt,
                     deg_cost: float = DEGRADATION_COST) -> int:
     """
     Count days on which one buy-then-sell cycle makes money after wear.
@@ -28,7 +30,7 @@ def profitable_days(prices: pd.Series, eta_rt: float = ETA_RT,
     earns eta_rt * p_max - p_min, less deg_cost on each of the eta_rt MWh
     discharged, so a day counts when eta_rt * (p_max - deg_cost) > p_min.
     Which price comes first does not matter: the battery starts half full
-    (SOC_0 in battery_lp.py), so it can sell first and buy back later.
+    (Battery.soc_0), so it can sell first and buy back later.
     The condition holds for negative prices too; a flat negative day counts,
     because being paid to take 1 MWh beats paying to dispose of eta_rt MWh.
     """
@@ -38,7 +40,8 @@ def profitable_days(prices: pd.Series, eta_rt: float = ETA_RT,
 
 # ---------------------------------------------------------------------------
 def main() -> None:
-    year = int(sys.argv[1]) if len(sys.argv) > 1 else 2025
+    """Print price statistics for one year (2025 unless given)."""
+    year = int(sys.argv[1]) if len(sys.argv) > 1 else TEST_YEAR
     prices = fetch_prices(f"{year}-01-01", f"{year + 1}-01-01")
 
     missing = prices.isna().sum()
@@ -58,7 +61,7 @@ def main() -> None:
     n_days = by_day(prices).ngroups
     for cost in (0.0, DEGRADATION_COST):
         n = profitable_days(prices, deg_cost=cost)
-        print(f"Days profitable for a {ETA_RT:.0%} efficient battery, wear {cost:.0f} per MWh: "
+        print(f"Days profitable for a {DEFAULT_BATTERY.eta_rt:.0%} efficient battery, wear {cost:.0f} per MWh: "
               f"{n} of {n_days}")
 
 

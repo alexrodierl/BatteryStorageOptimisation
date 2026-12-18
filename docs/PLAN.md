@@ -65,6 +65,14 @@ Then extend it, in this order:
 - A 6 to 10 page write-up in the structure of a short paper: question, method, results, limitations.
 - Optional: a Streamlit dashboard where you slide the battery parameters and see the schedule and NPV change.
 
+### Stage 9. Revenue stacking and a realistic Spain
+- Add GB Dynamic Containment (NESO clearing prices). Each half-hour the LP splits power between arbitrage and reserved availability, keeping enough state of charge to deliver it, and stays linear.
+- **Write the state-of-charge headroom rows yourself** (`reserve_headroom` in `src/battery_lp.py`): for reserved power r and delivery time τ, `r_low τ / η_d ≤ s` and `s + η_c r_high τ ≤ E` at both ends of every period.
+- Re-run the 2025 GB backtest and investment case with stacking: revenue by source, NPV, IRR, break-even capex.
+- Run Spain on a forecast fitted to Spanish prices, not perfect foresight.
+- Sensitivity: NPV if DC prices fall 25 % and 50 %.
+- Conclude honestly: is it investable, where, and under which assumptions.
+
 ---
 
 ## Free sources of historical day-ahead prices

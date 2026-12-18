@@ -1,12 +1,43 @@
-# Investment assumptions for a GB grid battery.
+# Model assumptions: the reference battery, the optimiser's wear charge, the investment
+# case and the exchange rate. Every assumed number in the model is set here.
 #
 # Every entry has a value, a unit, a status and a source:
 #   status = "sourced"  the value is taken from the cited source
 #   status = "derived"  calculated from cited sources; the calculation is in `source`
 #   status = "guess"    no source checked; treat as a placeholder to replace
 #
-# Read by src/finance.py. Money is in GBP, real (today's prices): the discount rate
+# Read through src/config.py. Money is in GBP, real (today's prices): the discount rate
 # is a real rate, so no inflation is applied to revenue or costs.
+
+[battery.power_mw]
+value = 50.0
+unit = "MW"
+status = "guess"
+source = """Design choice for the study, not an estimate: a round size for a GB 2-hour \
+lithium-ion project. No fleet average was checked. The sensitivity analysis tests 1 and \
+4 hours at this power."""
+
+[battery.energy_mwh]
+value = 100.0
+unit = "MWh (usable)"
+status = "guess"
+source = "Design choice: 2 hours at battery.power_mw."
+
+[battery.eta_rt]
+value = 0.90
+unit = "round trip, energy out / energy in"
+status = "guess"
+source = """GUESS at the AC round-trip efficiency of a new lithium-ion system before auxiliary \
+loads. NREL ATB 2023 uses 85 % (https://atb.nrel.gov/electricity/2023/utility-scale_battery_storage). \
+The sensitivity analysis tests 85 % and 95 %."""
+
+[dispatch.degradation_cost]
+value = 10.0
+unit = "GBP per MWh discharged (grid side)"
+status = "guess"
+source = """GUESS at the wear charge the optimiser applies per MWh discharged, so it does not \
+cycle for pennies. It shapes dispatch only: the finance model counts wear as capacity fade \
+and augmentation. backtest.py sweeps 0 to 20; the sensitivity analysis tests 5 and 20."""
 
 [finance.capex_energy]
 value = 140.0
@@ -71,3 +102,20 @@ source = """GUESS within the range of UK hurdle rates for merchant electricity a
 reference is CEPA for DESNZ, 'Hurdle rate estimates for electricity sector technologies' (30 July 2025), \
 https://www.gov.uk/government/publications/hurdle-rate-estimates-for-electricity-sector-technologies ; \
 its storage figure was not checked."""
+
+[markets.eur_to_gbp]
+value = 0.85
+unit = "GBP per EUR"
+status = "guess"
+source = """GUESS: roughly the 2025 average exchange rate. One fixed rate converts Spanish \
+prices to GBP so the two markets can be compared; replace with the Bank of England \
+or ECB 2025 average."""
+
+[reserve.duration_h]
+value = 0.25
+unit = "hours at full reserved power"
+status = "guess"
+source = """GUESS, to be checked against the NESO Dynamic Containment service terms: the \
+energy a provider must hold so it can sustain its full contracted response, taken as \
+15 minutes either side (enough stored energy for DC Low, enough empty room for DC High). \
+A longer requirement leaves less of the battery free for arbitrage."""

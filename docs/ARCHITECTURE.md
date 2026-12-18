@@ -1,31 +1,45 @@
 # Architecture
 
-## Current state (Stage 6: investment case)
+## Current state (Stage 9: revenue stacking and a realistic Spain)
 
-Seven modules in `src/`, and investment assumptions in `config/assumptions.toml`:
+Thirteen modules in `src/`, a dashboard in `app/`, and every assumption in `config/assumptions.toml`:
 
 | Module | Responsibility |
 |---|---|
-| `data.py` | Download GB Market Index Data from Elexon, clean it, cache it to `data/prices_gb.csv`, and pick out GB days (`prices_for_day`, `by_day`) |
-| `battery_lp.py` | The LP, the baseline, the single-day chart and the command line (parts below) |
+| `config.py` | The one reader of `config/assumptions.toml`: checks that every entry has a value, unit, status and source, and returns the values of a section (`load_section`) |
+| `data.py` | Download GB Market Index Data from Elexon, Spanish OMIE day-ahead files and GB Dynamic Containment clearing prices from NESO (`fetch_dc_prices`, spread from EFA blocks onto half-hours by `reserve_on_grid`), clean them, cache them (`data/prices_gb.csv`, `data/prices_es.csv`, `data/prices_dc.csv`), and pick out local days (`prices_for_day`, `by_day` with a time zone) |
+| `battery.py` | The `Battery` dataclass (power, energy, efficiency) and `DEFAULT_BATTERY`, read from `[battery]` in the config and passed to every model |
+| `battery_lp.py` | The LP (arbitrage, or arbitrage stacked with frequency response), the baseline, the single-day chart and the command line (parts below) |
 | `backtest.py` | Run a strategy day by day over a year, carrying state of charge (`schedule_year`), settle it at the real prices (`daily_summary`), compare the LP with the baseline (`run_backtest`) and value charge left at midnight (`next_day_value`, `end_of_day_comparison`); write `results/backtest_<year>.csv`, the monthly chart and the degradation sweep |
-| `forecast.py` | Forecast half-hourly prices from information known at the time: naive (same time last week) and an OLS regression (`PriceRegression`) for a given horizon in days; MAE and RMSE; select GB days (`between`, `year`) |
+| `forecast.py` | Forecast prices from information known at the time: naive (same time last week) and an OLS regression (`PriceRegression`) for a given horizon in days; MAE and RMSE; select local days (`between`, `year`). Every function takes a time zone, and the slot-of-day effects follow the data's period length, so GB half-hours and Spanish quarter-hours use one model |
 | `finance.py` | Load investment assumptions from `config/assumptions.toml`, build cash flows (capex, fixed O&M, capacity fade, augmentation), and compute NPV, IRR, payback, LCOS and the NPV distribution over Monte Carlo revenue paths |
+| `sensitivity.py` | A `Scenario` (design, wear charge, volatility, strategy, DC price factor) to annual trading (`annual_trading`, cached); the DC price plan (`reserve_plan`); tornado of NPV against six inputs, break-even capex and break-even average daily spread (volatility scaled about each day's mean), and the break-even curve |
+| `markets.py` | GB against Spain for 2025: the same battery, LP (perfect foresight and on each market's own regression forecast) and baseline, and the investment case for each market |
+| `stacking.py` | Stage 9: GB 2025 with Dynamic Containment stacked on arbitrage; revenue by source, NPV, IRR, break-even capex, the DC-only lower bound and DC prices at 75 % and 50 %; chart and CSV |
 | `uncertainty.py` | Forecast-then-optimise against perfect foresight (value of perfect information) and the block-bootstrap Monte Carlo of annual profit, with its histogram |
-| `price_summary.py` | Descriptive statistics for a year of prices, including the daily spread and the count of days on which one cycle pays after wear (`ETA_RT * (p_max - k) > p_min`) |
+| `price_summary.py` | Descriptive statistics for a year of prices, including the daily spread and the count of days on which one cycle pays after wear (`eta_rt * (p_max - k) > p_min`) |
+| `rebuild.py` | Empty `results/` and run every script in order: `python src/rebuild.py` rebuilds all results and charts |
+
+| Outside `src/` | Responsibility |
+|---|---|
+| `app/dashboard.py` | Streamlit page: sliders for the design and capex, live revenue, NPV, IRR and payback, one day's schedule, and the static charts from `results/`. Holds no model logic |
+| `.github/workflows/tests.yml` | Runs `python -m pytest` on Python 3.13 for every pull request and every push to `main` |
 
 `battery_lp.py` has these parts:
 
 | Part | Responsibility |
 |---|---|
-| Constants (`E_MAX`, `P_MAX`, `ETA_RT`, `SOC_0`, `DT`, `DT_GB`, `DEGRADATION_COST`) | Battery, time-step and wear parameters |
+| Constants (`DT`, `DT_GB`, `DEGRADATION_COST`) | Time steps, and the wear charge read from `[dispatch]` in the config |
 | `load_prices(path)` / `SAMPLE_PRICES` / `gb_day(date)` | Price input: a file, the built-in sample day, or one real GB day via `data.py` |
 | `next_soc(...)` / `schedule_profit(...)` | The energy balance and the profit accounting, defined once; the LP encodes the same two rules in its matrices |
 | `optimise(prices, dt, deg_cost, soc_start, soc_end, terminal_value)` | Solves the linear programme for any number of periods; `soc_end=None` leaves the end of day free, `terminal_value` (GBP per MWh) values the charge left at the end |
 | `stored_energy_value(prices, dt, deg_cost, soc)` | Shadow price of charge at the start of a day: the dual value of the first energy-balance row |
-| `_solve(...)` | Builds the LP matrices and calls HiGHS; shared by the two functions above so the LP is written once |
+| `_solve(...)` | Builds the LP matrices and calls HiGHS; shared by the functions above and below so the LP (and its energy balance) is written once. With a `Reserve` it adds `r_low`, `r_high` columns and the rows below |
+| `Reserve` / `optimise_stacked(prices, reserve, ...)` / `reserve_revenue(...)` | One day of DC prices and rules; the stacked LP; the one availability-payment rule |
+| `reserve_power_rows` / `block_rows` | `d + r_low <= P`, `c + r_high <= P`; reserve constant within an EFA block |
+| `reserve_headroom(...)` | State-of-charge headroom for the reserve: **TODO (Alex)**. Raises `NotImplementedError` until written; `Reserve(headroom=False)` runs the relaxation without it |
 | `naive_schedule(prices, dt, deg_cost, soc_start)` | Rule-based baseline over the whole battery: full power in the cheapest and dearest periods, in time order, stopping when full or empty. Returns a schedule like `optimise()` |
-| `report()` / `plot_schedule()` | Print the schedule and save a chart to `results/` |
+| `report()` / `schedule_figure()` / `plot_schedule()` | Print the schedule; draw the day's chart as a `Figure` (also used by the dashboard); save it to `results/` |
 | `main()` | Command-line entry point: sample day, price file, `--date` or `--sample-days` |
 
 Data flow:
@@ -45,30 +59,49 @@ Elexon API ──> data.fetch_prices() ──> data/prices_gb.csv (cache, 2024 a
                      │                                                        └──> finance.py (+ config/
                      │                                                             assumptions.toml): NPV,
                      │                                                             IRR, LCOS, P(NPV > 0)
+                     │                                                             └──> sensitivity.py:
+                     │                                                                  tornado, break-evens
+OMIE files ──> data.fetch_prices_es() ──> data/prices_es.csv ──> markets.py: GB against Spain
+NESO EAC results ──> data.fetch_dc_prices() ──> data/prices_dc.csv ──> sensitivity.annual_trading(reserve_factor)
+                                                                   └──> stacking.py: revenue by source, NPV
                      └──> price_summary.py ──> yearly statistics
+
+config/assumptions.toml ──> config.py ──> battery.py, battery_lp.py, finance.py, markets.py
+rebuild.py ──> every script above, in order ──> results/
+app/dashboard.py ──> optimise(), sensitivity.annual_net_revenue(), finance.returns(), results/*.png
 ```
 
 ## Key decisions
 
 - **Linear programming with `scipy.optimize.linprog` (HiGHS solver).** The problem is linear, so LP gives a guaranteed global optimum. scipy is already a dependency, so no extra solver is needed. Revisit (PuLP or cvxpy) only if the constraint matrix becomes hard to read or integer variables are needed.
 - **Decision vector stacked as `[c, d, s]`, each of length T.** Keeps the constraint matrix easy to index (`C`, `D`, `S` offsets).
-- **Efficiency split equally:** `ETA_C = ETA_D = sqrt(ETA_RT)`. A simplification; real batteries differ slightly.
-- **Terminal condition `s_{T-1} = SOC_0`.** Stops the model "selling" energy it started with for free, so each day is self-contained.
-- **Degradation as a linear cost per MWh discharged** (`DEGRADATION_COST`, 10 GBP/MWh, an unsourced assumption). It keeps the problem an LP. It also removes simultaneous charge and discharge: doing both while holding `s_t` fixed earns `|p| (1 - ETA_RT)` per MWh charged and now costs `k * ETA_RT`, so it is never optimal while `p_t > -k * ETA_RT / (1 - ETA_RT)` (-90 at k = 10). Below that price it can still happen. A binary variable would rule it out but makes the problem a MILP. The backtest counts such periods so the gap is visible (none in GB 2025 at k = 10).
-- **Naive baseline uses the whole battery, in time order.** It marks the `n = ceil(E_MAX / (ETA_C P_MAX dt))` cheapest and dearest periods (keeping pairs with `ETA_D (p_high - k) > p_low / ETA_C`), then simulates the day at full power and stops at full or empty. It does not look ahead, so it wastes periods the LP would not. It pays the same degradation cost. With the end of day free its schedule is feasible for the LP from the same start, so on any one day it cannot beat the LP.
-- **Backtest: one day at a time, charge carried, end of day free.** Each day sees only its own prices (day-ahead). It starts with yesterday's charge and may end anywhere, so summing daily profits is exact cash accounting. The year starts empty, so nothing sold was free. Because the two strategies can start a day with different charge, the naive rule can win individual days (82 in 2025) even though it never wins from the same start. A fixed end-of-day target of `SOC_0` was tested and earns less (1.73m against 1.86m GBP in 2025), because it forces a purchase every evening.
+- **Efficiency split equally:** `eta_c = eta_d = sqrt(eta_rt)`. A simplification; real batteries differ slightly.
+- **Terminal condition `s_{T-1} = soc_0`.** Stops the model "selling" energy it started with for free, so each day is self-contained.
+- **Degradation as a linear cost per MWh discharged** (`DEGRADATION_COST`, 10 GBP/MWh, an unsourced assumption). It keeps the problem an LP. It also removes simultaneous charge and discharge: doing both while holding `s_t` fixed earns `|p| (1 - eta_rt)` per MWh charged and now costs `k * eta_rt`, so it is never optimal while `p_t > -k * eta_rt / (1 - eta_rt)` (-90 at k = 10). Below that price it can still happen. A binary variable would rule it out but makes the problem a MILP. The backtest counts such periods so the gap is visible (none in GB 2025 at k = 10).
+- **Naive baseline uses the whole battery, in time order.** It marks the `n = ceil(energy_mwh / (eta_c power_mw dt))` cheapest and dearest periods (keeping pairs with `eta_d (p_high - k) > p_low / eta_c`), then simulates the day at full power and stops at full or empty. It does not look ahead, so it wastes periods the LP would not. It pays the same degradation cost. With the end of day free its schedule is feasible for the LP from the same start, so on any one day it cannot beat the LP.
+- **Backtest: one day at a time, charge carried, end of day free.** Each day sees only its own prices (day-ahead). It starts with yesterday's charge and may end anywhere, so summing daily profits is exact cash accounting. The year starts empty, so nothing sold was free. Because the two strategies can start a day with different charge, the naive rule can win individual days (82 in 2025) even though it never wins from the same start. A fixed end-of-day target of `soc_0` (half full) was tested and earns less (1.73m against 1.86m GBP in 2025), because it forces a purchase every evening.
 - **A strategy is a per-period schedule; money is settled separately.** `schedule_year()` produces charge, discharge and state of charge per half-hour; `daily_summary()` pays it the real prices with `schedule_profit()`, the one accounting rule. Planning prices and settlement prices can therefore differ (a forecast plan, paid at real prices), and the Monte Carlo re-prices the same schedule without re-optimising.
-- **No value on charge left at midnight by default.** `terminal_value` and `stored_energy_value()` support one, and `end_of_day_comparison()` tests it. The right value is the shadow price of charge at the start of the next day (about the next day's cheapest useful price divided by `ETA_C`), not the mean price times efficiency. It must come from a two-day-ahead forecast. In 2025 that forecast value lowers profit by 47,000 GBP; even the real next-day value adds only 22,000 GBP (1.2 %), so the default stays at zero.
+- **No value on charge left at midnight by default.** `terminal_value` and `stored_energy_value()` support one, and `end_of_day_comparison()` tests it. The right value is the shadow price of charge at the start of the next day (about the next day's cheapest useful price divided by `eta_c`), not the mean price times efficiency. It must come from a two-day-ahead forecast. In 2025 that forecast value lowers profit by 47,000 GBP; even the real next-day value adds only 22,000 GBP (1.2 %), so the default stays at zero.
 - **Forecasts respect the information set.** A forecast `h` days ahead uses prices up to the end of day `D - h` only. Lags are in elapsed (UTC) time, and on a 25-hour day a 24-hour lag that would land inside the unknown day falls back one more day. A test changes every unknown price and checks the forecast does not move.
 - **Regression by `numpy.linalg.lstsq`**, not statsmodels or scikit-learn: ordinary least squares with dummy columns needs nothing else. Two out-of-sample checks: fit January to September 2025 and test October to December, and fit 2024 and test all of 2025. The 2024 fit drives the trading results, because a forecast for every 2025 day cannot come from a model fitted on part of 2025. Never refitted, so the test data are untouched.
 - **Forecast-then-optimise is a commitment model.** The LP plans on the forecast and the schedule is paid the real prices. This is the case of committing a physical position before prices clear; a price-taking auction bid would instead earn the perfect-foresight result.
 - **`uncertainty.py` is its own module.** It needs both the forecasts and the backtest; `backtest.py` already imports `forecast.py` (for the midnight value), so putting this evaluation in either would mix responsibilities or create a circular import.
 - **Monte Carlo by block bootstrap of out-of-sample errors, schedule held fixed.** Whole weeks of 2025 forecast errors are resampled, starting at UTC midnight, keeping each error's time of day and multi-day persistence. Because the schedule was fixed before prices were known, a simulated year needs only `schedule_profit()` at the simulated prices, not 365 new LPs. It shows settlement risk around 2025's price level, not the risk of a different price level.
-- **Investment assumptions in a TOML file, not in code.** Each entry carries a value, unit, status (sourced, derived or guess) and source, so a reader can see which numbers are checked. Read with `tomllib` from the standard library (Python 3.11+), so no new dependency.
+- **Every assumption in one TOML file, read through `config.py`.** The reference battery, the LP's wear charge, the investment case and the exchange rate each carry a value, unit, status (sourced, derived or guess) and source, so a reader can see which numbers are checked. `Battery` has no defaults in code. `config.py` refuses an entry without a unit, status or source. Analysis settings (tornado ranges, slider ranges, Monte Carlo size) stay as named constants in the module that uses them: they choose what to test, not what is assumed about the world. Read with `tomllib` (Python 3.11+), so no new dependency.
 - **Wear is counted once.** The LP's `DEGRADATION_COST` is a dispatch penalty; the finance model takes revenue before it and counts wear as capacity fade plus augmentation.
 - **Revenue scales with usable capacity** (fade, then restored by augmentation) instead of re-running the LP with a smaller battery each year. A 2-hour battery's arbitrage is limited by energy, so this is close, and it keeps the finance model independent of the optimiser.
 - **Real terms throughout.** Revenue and costs are in today's GBP and the discount rate is real, so inflation is not modelled.
 - **Two views of revenue risk for P(NPV > 0):** independent draws each year (bad years average out) and one draw repeated for the life (a lasting shift).
+- **One `Battery` value instead of module constants** (debt item 1). Every model takes `battery=DEFAULT_BATTERY`, so the sensitivity analysis can run 1-, 2- and 4-hour or 85 to 95 % efficient designs side by side. `optimise()` defaults to starting half full of the battery it is given (`soc_start=None`) and ending where it started (`soc_end="start"`).
+- **Volatility as a spread multiplier.** `p' = m_D + f (p - m_D)` keeps each day's mean price and shape and multiplies every daily spread by `f`. It answers "how much bigger would spreads need to be", with 2025's pattern held fixed; it is a stylised scenario, not a forecast of a future year.
+- **Break-even capex solved exactly.** NPV is linear in a common capex scale (capex, O&M as a share of capex, augmentation), so `brentq` on the scale gives the capex at NPV = 0.
+- **Stacking in the same LP, not a second model.** Frequency response is added as two more variable blocks in `_solve`, so the energy balance stays in one place and `optimise()` is unchanged when no reserve is given (the reserve columns exist only then, so earlier results reproduce byte for byte). Two products, DC Low and DC High, because they need opposite headroom (energy in store against empty room) and clear at different prices.
+- **Reserve takes power conservatively.** `d + r_low <= P` and `c + r_high <= P`: a battery that is charging could also answer a low-frequency call by stopping, so this slightly understates what it can offer, but it keeps each product's power separate and easy to check.
+- **Headroom checked at both ends of each period.** Charge moves linearly within a period, so its extremes are `s_{t-1}` and `s_t`; four linear rows per period cover every moment. The rows are a TODO (Alex): until written, `stacking.py` runs the relaxation, prints that its stacked figures are upper bounds, and reports DC alone as a strict lower bound (feasible with half charge at τ = 0.25 h).
+- **EFA blocks are cut at GB midnight.** Block 1 runs 23:00 to 03:00 local time, across two LP days; each day holds its part of the block constant, but the two parts may differ (TECHNICAL_DEBT.md).
+- **DC forecast by persistence.** The forecasting strategy plans on yesterday's DC price for the same half-hour (`forecast.lagged`, which respects the information set on clock-change days); the block boundaries are known in advance. DC prices change slowly from day to day, and the regression for power prices is not needed for a block price.
+- **The DC price factor is a `Scenario` field** (`reserve_factor`, 0 = arbitrage only), so the existing `project_npv` and `break_even_capex` give the stacked break-even and the DC price sensitivity without new finance code. A fixed revenue's break-even (DC alone) is solved in closed form, `s* = 1 + NPV / K`.
+- **Spain on a 15-minute grid.** OMIE switched from hourly to quarter-hourly periods on 1 October 2025. Hourly prices are repeated four times, which is exact (the price is the same for each quarter), so one `dt = 0.25` serves the whole year. Days follow `Europe/Madrid`. Prices are converted to GBP at one assumed rate from the config.
 - **Days with missing prices are skipped, not interpolated further.** The battery idles and keeps its charge; the CSV flags the day.
 - **Perfect foresight within a day.** Valid for day-ahead trading, where prices are known before commitment.
 - **Period length `dt` is a parameter of `optimise()`.** The sample day is hourly; GB data is half-hourly. A GB day has 46, 48 or 50 periods because of clock changes, so nothing assumes a fixed `T`.
@@ -76,7 +109,10 @@ Elexon API ──> data.fetch_prices() ──> data/prices_gb.csv (cache, 2024 a
 - **Prices stored in UTC, days selected in London time.** UTC has no repeated or missing hours, so gaps are easy to detect.
 - **Gap filling:** linear interpolation for gaps of up to 2 hours; longer gaps stay NaN and `prices_for_day()` refuses such days rather than optimising invented prices.
 - **Cleaned prices are committed** in `data/prices_gb.csv` (about 0.56 MB a year; 2024 is there to fit the forecasts) so results reproduce without network access. Raw API responses are not kept.
-- **Download with the standard library (`urllib`)**, not `requests`, so no new dependency. `pandas` is now a runtime dependency for time-series handling.
+- **Download with the standard library (`urllib`)**, not `requests`, so no new dependency. NESO's portal is a CKAN site; one SQL query per financial-year resource selects DC Low and DC High, so no client library is needed. `pandas` is now a runtime dependency for time-series handling.
+- **Streamlit for the dashboard** (the one dependency beyond the scientific stack). It turns a Python script into an interactive page with sliders and caching in about 100 lines, with no web code; the alternatives (Dash, a Flask page) need callbacks or HTML. It is only imported by `app/dashboard.py`, and its tests skip if it is missing. The dashboard reuses the models; it never re-implements one. Slow charts (Monte Carlo, tornado) are shown from `results/` instead of recomputed.
+- **Pinned dependencies** in `requirements.txt`, so `python src/rebuild.py` reproduces the committed results byte for byte (checked in a fresh virtual environment). Tested on Python 3.13; CI uses the same version.
+- **`rebuild.py` runs each script as a subprocess** rather than importing their `main()` functions, so every script runs exactly as from the command line (its own arguments and caches) and one failure stops the rebuild with the script's name.
 
 ## Planned structure
 
@@ -84,10 +120,7 @@ As stages in `docs/PLAN.md` are built, split `battery_lp.py` by responsibility r
 
 | Planned module | Responsibility | Stage |
 |---|---|---|
-| `src/data.py` | Done for Elexon (GB). Add OMIE (Spain) here | 3 |
-| `src/battery.py` | Battery parameters as one dataclass (replacing module constants) | 6 to 7 (debt item 1) |
 | `src/optimiser.py` | The LP and the baseline, split from `battery_lp.py` (degradation is in; multi-day runs are in `backtest.py`) | when Alex agrees (debt item 2) |
-| `src/plotting.py` | Charts, now in `battery_lp.py`, `backtest.py`, `forecast.py` and `uncertainty.py` | with `optimiser.py` |
-| `data/` | Done: cleaned price CSVs | 3 |
+| `src/plotting.py` | Charts, now in `battery_lp.py`, `backtest.py`, `forecast.py`, `uncertainty.py`, `finance.py`, `sensitivity.py` and `markets.py`, with one save function and one DPI (now repeated) | with `optimiser.py` |
 
 Create each module only when its stage begins.

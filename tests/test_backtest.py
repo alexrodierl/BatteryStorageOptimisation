@@ -46,7 +46,7 @@ def test_each_day_starts_from_the_previous_days_charge(three_days):
 
 def test_charge_bought_at_negative_prices_is_carried_overnight(three_days):
     # Four negative half-hours at full power store 4 * P_MAX * DT_GB * ETA_C (just under full).
-    stored = 4 * m.P_MAX * m.DT_GB * m.ETA_C
+    stored = 4 * m.DEFAULT_BATTERY.power_mw * m.DT_GB * m.DEFAULT_BATTERY.eta_c
     assert three_days["lp_soc_end"].iloc[0] == pytest.approx(stored, abs=TOL)
 
 
@@ -73,7 +73,7 @@ def test_lp_beats_naive_over_the_period(three_days):
 
 def test_uplift_and_cycles():
     assert uplift_pct(150.0, 100.0) == pytest.approx(50.0)
-    assert equivalent_cycles(m.E_MAX * m.ETA_D) == pytest.approx(1.0)
+    assert equivalent_cycles(m.DEFAULT_BATTERY.energy_mwh * m.DEFAULT_BATTERY.eta_d) == pytest.approx(1.0)
 
 
 # --- planning on a forecast and valuing charge at midnight -------------------
@@ -89,8 +89,8 @@ def test_a_schedule_planned_on_a_forecast_is_feasible_and_paid_real_prices():
     forecast = series(DAY_3, DAY_1, DAY_2)                 # wrong on purpose
     schedule = schedule_year(prices, "lp", plan_prices=forecast)
     c, d, s = (schedule[k].to_numpy() for k in ("charge_mw", "discharge_mw", "soc_mwh"))
-    assert np.all(s >= -TOL) and np.all(s <= m.E_MAX + TOL)
-    assert np.all(c <= m.P_MAX + TOL) and np.all(d <= m.P_MAX + TOL)
+    assert np.all(s >= -TOL) and np.all(s <= m.DEFAULT_BATTERY.energy_mwh + TOL)
+    assert np.all(c <= m.DEFAULT_BATTERY.power_mw + TOL) and np.all(d <= m.DEFAULT_BATTERY.power_mw + TOL)
     previous = np.r_[0.0, s[:-1]]                          # charge carried across midnight
     assert np.allclose(s, m.next_soc(previous, c, d, m.DT_GB), atol=TOL)
     daily = daily_summary(prices, schedule)
@@ -112,7 +112,7 @@ def test_valued_charge_is_kept_overnight():
     prices = series(DAY_3, DAY_3)
     high = pd.Series({pd.Timestamp("2025-01-01").date(): 500.0})
     out = run_backtest(prices, stored_value=high)
-    assert out["lp_soc_end"].iloc[0] == pytest.approx(m.E_MAX, abs=TOL)
+    assert out["lp_soc_end"].iloc[0] == pytest.approx(m.DEFAULT_BATTERY.energy_mwh, abs=TOL)
     assert run_backtest(prices)["lp_soc_end"].iloc[0] == pytest.approx(0.0, abs=TOL)
 
 
@@ -132,7 +132,7 @@ def test_unknown_strategy_is_refused():
 def test_mean_price_rule_values_storage_at_the_average_sale():
     prices = series(DAY_1, DAY_2, DAY_3)
     values = next_day_value(prices, method="mean")
-    assert values.iloc[1] == pytest.approx(m.ETA_D * (DAY_2.mean() - m.DEGRADATION_COST))
+    assert values.iloc[1] == pytest.approx(m.DEFAULT_BATTERY.eta_d * (DAY_2.mean() - m.DEGRADATION_COST))
 
 
 def test_mean_price_rule_is_above_the_shadow_price_on_a_shaped_day():
@@ -144,3 +144,33 @@ def test_mean_price_rule_is_above_the_shadow_price_on_a_shaped_day():
 def test_unknown_value_method_is_refused():
     with pytest.raises(ValueError, match="unknown method"):
         next_day_value(series(DAY_3), method="median")
+
+
+def flat_reserve(prices: pd.Series, low: float, high: float) -> pd.DataFrame:
+    """DC prices on the same grid, in 4-hour blocks."""
+    block = (np.arange(len(prices)) // 8).astype(np.int64)
+    return pd.DataFrame({"low": low, "high": high, "block": block}, index=prices.index)
+
+
+def test_stacked_year_reserves_power_and_respects_limits():
+    prices = series(DAY_1, DAY_2, DAY_3)
+    schedule = schedule_year(prices, "lp", reserve_plan=flat_reserve(prices, 5.0, 3.0), headroom=False)
+    b = m.DEFAULT_BATTERY
+    assert (schedule["reserve_low_mw"] > 0).any() and (schedule["reserve_high_mw"] > 0).any()
+    assert (schedule["discharge_mw"] + schedule["reserve_low_mw"] <= b.power_mw + TOL).all()
+    assert (schedule["charge_mw"] + schedule["reserve_high_mw"] <= b.power_mw + TOL).all()
+    assert schedule["soc_mwh"].between(-TOL, b.energy_mwh + TOL).all()
+
+
+def test_free_reserve_gives_the_arbitrage_schedule():
+    prices = series(DAY_1, DAY_2, DAY_3)
+    plain = daily_summary(prices, schedule_year(prices, "lp"))["profit"].sum()
+    stacked = schedule_year(prices, "lp", reserve_plan=flat_reserve(prices, 0.0, 0.0), headroom=False)
+    assert daily_summary(prices, stacked)["profit"].sum() == pytest.approx(plain, rel=1e-6)
+    assert (schedule_year(prices, "lp")[["reserve_low_mw", "reserve_high_mw"]] == 0).all().all()
+
+
+def test_only_the_lp_can_stack_reserve():
+    prices = series(DAY_3)
+    with pytest.raises(ValueError):
+        schedule_year(prices, "naive", reserve_plan=flat_reserve(prices, 5.0, 3.0))

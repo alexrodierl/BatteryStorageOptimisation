@@ -25,8 +25,9 @@ import numpy as np
 import pandas as pd
 
 from backtest import daily_summary, schedule_year, uplift_pct
+from battery import DEFAULT_BATTERY, Battery
 from battery_lp import DEGRADATION_COST, DT_GB, RESULTS, schedule_profit
-from data import fetch_prices
+from data import GB_TZ, fetch_prices
 from forecast import TEST_YEAR, TRAIN_YEAR, PriceRegression, mae, naive_forecast, year
 
 N_YEARS = 1000          # simulated price years
@@ -40,18 +41,20 @@ PERFECT = "perfect foresight"
 # ---------------------------------------------------------------------------
 # 1. Forecast-then-optimise against perfect foresight
 # ---------------------------------------------------------------------------
-def plans(history: pd.Series) -> dict[str, pd.Series]:
+def plans(history: pd.Series, tz: str = GB_TZ) -> dict[str, pd.Series]:
     """
-    The forecasts the LP plans each TEST_YEAR day on. The regression falls back to the
-    naive forecast where one of its lags is missing.
+    The forecasts the LP plans each TEST_YEAR day on, fitted on TRAIN_YEAR, with days
+    in time zone `tz`. The regression falls back to the naive forecast where one of its
+    lags is missing.
     """
-    naive = naive_forecast(history)
-    regression = PriceRegression.fit(year(history, TRAIN_YEAR), horizon=1).predict(history)
-    return {"regression forecast": year(regression.fillna(naive), TEST_YEAR),
-            "naive forecast": year(naive, TEST_YEAR)}
+    naive = naive_forecast(history, tz)
+    regression = PriceRegression.fit(year(history, TRAIN_YEAR, tz), horizon=1, tz=tz).predict(history)
+    return {"regression forecast": year(regression.fillna(naive), TEST_YEAR, tz),
+            "naive forecast": year(naive, TEST_YEAR, tz)}
 
 
 def value_of_information(prices: pd.Series, forecasts: dict[str, pd.Series],
+                         battery: Battery = DEFAULT_BATTERY,
                          ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
     """
     Annual profit of the LP planned on the real prices (perfect foresight, the first
@@ -62,12 +65,12 @@ def value_of_information(prices: pd.Series, forecasts: dict[str, pd.Series],
     plan_series = {PERFECT: None} | forecasts
     schedules, rows = {}, {}
     for name, plan in plan_series.items():
-        schedule = schedule_year(prices, "lp", plan_prices=plan)
+        schedule = schedule_year(prices, "lp", plan_prices=plan, battery=battery)
         daily = daily_summary(prices, schedule)
         schedules[name] = schedule
         rows[name] = {"mae": 0.0 if plan is None else mae(plan, prices),
                       "profit": daily["profit"].sum(), "idle_days": int(daily["idle"].sum())}
-    naive_rule = daily_summary(prices, schedule_year(prices, "naive"))["profit"].sum()
+    naive_rule = daily_summary(prices, schedule_year(prices, "naive", battery=battery))["profit"].sum()
     table = pd.DataFrame(rows).T
     perfect = table.loc[PERFECT, "profit"]
     table["gap"] = perfect - table["profit"]
@@ -119,6 +122,7 @@ def simulate_profits(plan: pd.Series, schedule: pd.DataFrame, errors: pd.Series,
 
 def plot_histogram(profits: np.ndarray, actual: float, perfect: float, title: str,
                    path: Path) -> None:
+    """Histogram of simulated annual profit, with the actual and perfect-foresight values."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -129,7 +133,7 @@ def plot_histogram(profits: np.ndarray, actual: float, perfect: float, title: st
     ax.axvline(profits.mean() / 1e6, color="black", label=f"mean {profits.mean() / 1e6:.3f}m")
     for v in (lo, hi):
         ax.axvline(v / 1e6, color="black", ls="--", lw=1)
-    ax.axvline(actual / 1e6, color="tab:red", label=f"actual 2025 {actual / 1e6:.3f}m")
+    ax.axvline(actual / 1e6, color="tab:red", label=f"actual {TEST_YEAR} {actual / 1e6:.3f}m")
     ax.axvline(perfect / 1e6, color="tab:green", label=f"perfect foresight {perfect / 1e6:.3f}m")
     ax.set_xlabel("annual profit after degradation (GBP million)")
     ax.set_ylabel("simulated years")
@@ -145,6 +149,7 @@ def plot_histogram(profits: np.ndarray, actual: float, perfect: float, title: st
 
 # ---------------------------------------------------------------------------
 def main() -> None:
+    """Value of perfect information and the Monte Carlo; print and save."""
     history = fetch_prices(f"{TRAIN_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
     prices = year(history, TEST_YEAR)
     forecasts = plans(history)

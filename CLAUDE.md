@@ -15,15 +15,20 @@ CLAUDE.md              these rules
 README.md              what the project does and how to run it
 TECHNICAL_DEBT.md      known issues worth fixing later
 pyproject.toml         pytest configuration
-requirements.txt       runtime and test dependencies
+requirements.txt       runtime and test dependencies, pinned
+.github/workflows/     CI: the tests on every pull request
 config/
-  assumptions.toml     investment assumptions, each with unit, source and status
+  assumptions.toml     every model assumption, each with unit, source and status
+app/
+  dashboard.py         Streamlit dashboard (no model logic; calls src/)
 docs/
   PLAN.md              research plan, stages and maths
   ARCHITECTURE.md      modules, data flow, key decisions
+  REPORT.md            the research write-up
+  dashboard.png        screenshot of app/dashboard.py for the README
 src/                   all model code
-data/                  cleaned price CSVs (cache written by src/data.py)
-tests/                 pytest tests, one test file per module in src/
+data/                  cleaned price CSVs: GB, Spain and GB Dynamic Containment (cache written by src/data.py)
+tests/                 pytest tests, one test file per module in src/ and app/
 results/               charts and outputs referenced from README or docs
 ```
 
@@ -41,7 +46,12 @@ python src/backtest.py                # every 2025 day, LP against the baseline,
 python src/forecast.py                # fit forecasts on 2024, MAE on 2025, results/
 python src/uncertainty.py             # forecast-then-optimise and Monte Carlo, results/
 python src/finance.py                 # NPV, IRR, payback, LCOS, P(NPV > 0), results/
+python src/sensitivity.py             # tornado chart and break-even capex and spread, results/
+python src/markets.py                 # GB against Spain, 2025, perfect foresight and forecast, results/
+python src/stacking.py                # arbitrage plus Dynamic Containment, revenue by source, NPV, results/
 python src/price_summary.py           # statistics for a year of GB prices
+python src/rebuild.py                 # empty results/ and rebuild every result and chart (about 1 minute)
+streamlit run app/dashboard.py        # interactive dashboard in the browser
 python -m pytest                      # run all tests
 ```
 
@@ -49,8 +59,8 @@ python -m pytest                      # run all tests
 
 - Python 3.11+ (for `tomllib`), British English in comments and docs.
 - `snake_case` for functions and variables, `UPPER_CASE` for module-level constants.
-- Every physical or financial constant has a name and a unit in a comment (`E_MAX = 100.0  # MWh`). No unexplained numbers in formulas.
-- Investment assumptions live in `config/assumptions.toml` with a unit, a source and a status (`sourced`, `derived` or `guess`). Never present a guess as a sourced figure.
+- Every physical or financial constant has a name and a unit in a comment (`DT_GB = 0.5  # hours`). No unexplained numbers in formulas.
+- Every model assumption (battery design, wear charge, finance, exchange rate) lives in `config/assumptions.toml` with a unit, a source and a status (`sourced`, `derived` or `guess`), and is read through `src/config.py`. Never present a guess as a sourced figure. Analysis settings (test ranges, sample sizes) stay as named constants in the module that uses them.
 - Use type hints on public functions.
 - Docstrings explain the maths and the non-obvious; do not document the obvious.
 - Imports: standard library, then third-party, then local, each group separated by a blank line.

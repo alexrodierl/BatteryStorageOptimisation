@@ -1,0 +1,12 @@
+strategy,dc_price_factor,case,arbitrage_revenue,dc_revenue,net_revenue,npv,irr,payback_years,break_even_capex,headroom
+forecast,0.00,arbitrage only,1579016.57,0.00,1579016.57,-10396003.86,-0.02,,220.50,False
+forecast,1.00,stacked,826245.12,2376502.54,3202747.66,2735945.67,0.10,7.55,447.24,False
+forecast,0.75,stacked,1028849.93,1704370.34,2733220.27,-1061364.17,0.07,9.16,381.67,False
+forecast,0.50,stacked,1224672.97,1070598.80,2295271.77,-4603279.22,0.04,11.20,320.52,False
+perfect foresight,0.00,arbitrage only,2369244.11,0.00,2369244.11,-4005026.80,0.04,10.79,330.85,False
+perfect foresight,1.00,stacked,1880011.68,2314535.56,4194547.24,10757139.60,0.16,5.39,585.74,False
+perfect foresight,0.75,stacked,2021770.50,1651124.16,3672894.66,6538266.58,0.13,6.28,512.89,False
+perfect foresight,0.50,stacked,2149102.96,1030381.88,3179484.84,2547807.22,0.10,7.64,443.99,False
+no trading,1.00,DC only (lower bound),0.00,2813286.50,2813286.50,-413827.30,0.08,8.87,392.85,False
+no trading,0.75,DC only (lower bound),0.00,2109964.88,2109964.88,-6101951.49,0.02,12.41,294.64,False
+no trading,0.50,DC only (lower bound),0.00,1406643.25,1406643.25,-11790075.67,-0.04,,196.43,False
