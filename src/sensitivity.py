@@ -39,9 +39,9 @@ from uncertainty import plans
 
 STRATEGIES = ("forecast", "perfect foresight")
 CAPEX_RANGE = (0.75, 1.25)               # x base capex (BNEF regional spread is wider)
-DISCOUNT_RANGE = (0.06, 0.10)            # real discount rate
+DISCOUNT_RANGE = (0.073, 0.106)          # real discount rate: CEPA 2025 range for lithium BESS
 EFFICIENCY_RANGE = (0.85, 0.95)          # round trip
-WEAR_RANGE = (5.0, 20.0)                 # LP wear charge, GBP/MWh discharged
+WEAR_RANGE = (5.0, 30.0)                 # LP wear charge, GBP/MWh discharged (30: whole cell cost over cycle life)
 DURATIONS_H = (1.0, 4.0)                 # hours at the base power
 VOLATILITY_RANGE = (0.75, 1.25)          # x every daily spread
 VOLATILITY_GRID = (0.75, 1.0, 1.5, 2.0, 2.5, 3.0)

@@ -118,7 +118,7 @@ def optimise(prices: np.ndarray, dt: float = DT, deg_cost: float = DEGRADATION_C
     period while keeping s unchanged (d = eta_rt * c) wastes (1 - eta_rt) * c * dt of
     energy, which pays when p_t < 0. Reducing c by e and d by eta_rt * e keeps every
     s_t the same and changes profit by  e * dt * (p_t * (1 - eta_rt) + deg_cost * eta_rt),
-    so whenever  p_t > -deg_cost * eta_rt / (1 - eta_rt)  (-90 at 10 GBP/MWh and 90 %)
+    so whenever  p_t > -deg_cost * eta_rt / (1 - eta_rt)  (-111 at 12.3 GBP/MWh and 90 %)
     no optimum does both. Below that price it still can: only a binary variable (MILP)
     rules it out completely.
 

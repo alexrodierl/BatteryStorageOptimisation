@@ -24,19 +24,33 @@ def millions(text: str) -> float:
     return float(text.replace("£", "").rstrip("m"))
 
 
+def base_case() -> dict[str, float]:
+    """The finance model's own result for the base design, forecast strategy."""
+    from finance import load_assumptions, returns
+    from sensitivity import Scenario, annual_net_revenue
+    return returns(load_assumptions(), annual_net_revenue(Scenario()))
+
+
+def capex_label(r: dict[str, float]) -> str:
+    return f"Capex ({r['capex'] / 50_000:,.0f} GBP/kW)"
+
+
 def test_base_design_reproduces_the_finance_results(app):
     assert not app.exception
-    m = metrics(app)
-    assert m["Capex (400 GBP/kW)"] == "£20.00m" and m["NPV"] == "-£10.40m" and m["IRR"] == "-2.3%"
+    m, r = metrics(app), base_case()
+    assert m[capex_label(r)] == f"£{r['capex'] / 1e6:,.2f}m"
+    assert millions(m["NPV"]) == pytest.approx(r["npv"] / 1e6, abs=0.005)
+    assert m["IRR"] == f"{r['irr']:.1%}"
 
 
 def test_cheaper_capex_raises_npv_by_the_saving(app):
-    # 140 -> 90 GBP/kWh saves 5m on 100 MWh, plus the O&M and augmentation tied to it.
+    # 50 GBP/kWh less saves 5m on 100 MWh, plus the O&M and augmentation tied to it.
+    r = base_case()
     capex = next(s for s in app.slider if s.label.startswith("Energy capex"))
-    capex.set_value(90.0).run()
+    capex.set_value(capex.value - 50.0).run()
     m = metrics(app)
-    assert m["Capex (300 GBP/kW)"] == "£15.00m"
-    assert millions(m["NPV"]) > millions("-£10.40m") + 5.0
+    assert m[f"Capex ({(r['capex'] - 5e6) / 50_000:,.0f} GBP/kW)"] == f"£{(r['capex'] - 5e6) / 1e6:,.2f}m"
+    assert millions(m["NPV"]) > r["npv"] / 1e6 + 5.0
 
 
 def test_a_day_with_missing_prices_warns_instead_of_failing(app):

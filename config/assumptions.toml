@@ -32,13 +32,18 @@ loads. NREL ATB 2023 uses 85 % (https://atb.nrel.gov/electricity/2023/utility-sc
 The sensitivity analysis tests 85 % and 95 %."""
 
 [dispatch.degradation_cost]
-value = 10.0
+value = 12.3
 unit = "GBP per MWh discharged (grid side)"
-status = "guess"
-source = """GUESS at the wear charge the optimiser applies per MWh discharged, so it does not \
-cycle for pennies. It shapes dispatch only: the finance model counts wear as capacity fade \
-and augmentation. backtest.py sweeps 0 to 20; the sensitivity analysis tests 5 and 20."""
-
+status = "derived"
+source = """Cost of the cell capacity one MWh of discharge uses up, at today's energy capex: \
+k = capex_energy x (1 - end-of-life retention) / (cycle life x depth x eta_d) \
+= 140,000 GBP/MWh x 0.4 / (4,800 x 1.0 x 0.949) = 12.3 GBP/MWh. Cycle life: PNNL, '2022 Grid \
+Energy Storage Technology Cost and Performance Assessment' (PNNL-33283, Aug 2022), Table 4.2: LFP \
+4,800 cycles at 100 % depth of discharge to end of life at 60 % of rated energy (laboratory data, \
+Saft 2021), https://www.sandia.gov/app/uploads/sites/256/2024/02/ESGC-Cost-Performance-Report-2022-PNNL-33283.pdf . The finance model restores lost capacity by augmentation, so the \
+marginal cost of a cycle is the capacity it consumes, not the whole cell. Charging the whole energy \
+capex over the cycle life instead (cells scrapped at 60 %) gives 30.7 GBP/MWh; the sensitivity \
+analysis tests 5 and 30. It shapes dispatch only: the finance model counts wear as capacity fade."""
 [finance.capex_energy]
 value = 140.0
 unit = "GBP/kWh"
@@ -50,44 +55,50 @@ Converted at about 0.79 GBP/USD. Turnkey covers the containerised batteries and 
 conversion, so it is charged per kWh of energy capacity here."""
 
 [finance.capex_power]
-value = 120.0
+value = 110.0
 unit = "GBP/kW"
-status = "guess"
-source = """GUESS for grid connection, transformer, civil works and development. Chosen so that a \
-2-hour system costs about 400 GBP/kW in total (2 h x 140 GBP/kWh + 120 GBP/kW = 400 GBP/kW): \
-Modo Energy put a GB 2-hour system at about 550 GBP/kW in late 2024 \
+status = "derived"
+source = """Grid connection, transformer, civil works and development: Modo Energy's GB 2-hour total \
+less the energy part. Modo put a GB two-hour system at 'around £550k/MW' in Q4 2024 \
 (https://modoenergy.com/research/gb-bess-outlook-q4-24-battery-energy-storage-business-case-and-investment-capex-irr-returns) \
-and reports GB 2-hour capex about 29 % lower two years later \
-(https://modoenergy.com/research/global-battery-capex-september-2026-research); 550 x 0.71 = 390."""
-
+and reports that 'In Great Britain (GB), two-hour Capex is now 29% lower than 2 years ago' \
+(https://modoenergy.com/research/global-battery-capex-september-2026-research): 550 x 0.71 = 390 GBP/kW \
+in total; less 2 h x 140 GBP/kWh (finance.capex_energy) = 110 GBP/kW."""
 [finance.fixed_om]
 value = 0.015
 unit = "fraction of capex per year"
 status = "guess"
-source = """GUESS. NREL Annual Technology Baseline 2023 uses 2.5 % of capex per year for fixed O&M \
-including augmentation (https://atb.nrel.gov/electricity/2023/utility-scale_battery_storage). \
-Augmentation is modelled separately here, so a lower 1.5 % is used for the rest."""
-
+source = """GUESS: no GB source on the model's basis (maintenance, insurance, rates and network \
+charges, excluding augmentation, which is modelled separately) was found. Published values bracket \
+it: NREL ATB 2025 uses 4 % of capex a year INCLUDING augmentation to keep rated capacity for 15 \
+years (https://atb.nlr.gov/electricity/2025/utility-scale_battery_storage); PNNL 2022 (section \
+4.1.2.1) uses 0.43 % of direct capital cost for routine US maintenance only, which omits GB \
+insurance, business rates, land and network charges (https://www.sandia.gov/app/uploads/sites/256/2024/02/ESGC-Cost-Performance-Report-2022-PNNL-33283.pdf)."""
 [finance.capacity_fade]
-value = 0.02
+value = 0.03
 unit = "fraction of nameplate energy lost per year"
-status = "guess"
-source = "GUESS, as flagged in docs/PLAN.md Stage 6 (about 2 % a year). Replace with a cell datasheet figure."
-
+status = "derived"
+source = """PNNL 2022, Table 4.2: LFP loses 40 % of rated energy over 4,800 full cycles, linearly \
+(Saft 2021 data; https://www.sandia.gov/app/uploads/sites/256/2024/02/ESGC-Cost-Performance-Report-2022-PNNL-33283.pdf), i.e. 0.0083 % per full cycle. At one full cycle a day, the \
+limit most warranties set (PNNL 2022 section 4.1.4.2; NREL ATB 2025 assumes about one cycle a \
+day), 365 x 0.4 / 4,800 = 3.0 % a year. Calendar ageing is not added: PNNL treats it as a 16-year \
+life cap, longer than the 15-year project life."""
 [finance.augmentation_year]
-value = 8
+value = 9
 unit = "year of operation"
-status = "guess"
-source = "GUESS: halfway through a 15-year life, cells are added to restore nameplate energy."
-
+status = "derived"
+source = """First year that would start below 80 % of nameplate energy at 3 % fade a year \
+(0.97^8 = 0.78): 80 % of rated energy is PNNL 2022's end-of-life point at the typical 80 % depth \
+of discharge (Table 4.3 and section 2.3.3 of PNNL's LCOS method, https://www.sandia.gov/app/uploads/sites/256/2024/02/ESGC-Cost-Performance-Report-2022-PNNL-33283.pdf). Cells are \
+then added to restore nameplate energy."""
 [finance.augmentation_cost]
-value = 0.6
+value = 0.78
 unit = "fraction of today's energy capex per kWh restored"
-status = "guess"
-source = """GUESS: battery prices fell 31 % in 2025 and 9 % in 2026 (BNEF, \
-https://www.energy-storage.news/global-energy-storage-cost-reductions-slow-sharply-in-2026-as-lithium-ion-prices-rise-bnef/); \
-cells bought in year 8 are assumed to cost 60 % of today's price in real terms."""
-
+status = "derived"
+source = """NREL, 'Cost Projections for Utility-Scale Battery Storage: 2025 Update' (Cole, Ramasamy \
+and Turan, NREL/TP-6A40-93281, June 2025), Table 2, Mid scenario, real 2024 dollars: normalised cost \
+0.96 in 2025 and 0.75 in 2034 (year 9 of a project built in 2025), so 0.75 / 0.96 = 0.78 \
+(https://docs.nlr.gov/docs/fy25osti/93281.pdf)."""
 [finance.life]
 value = 15
 unit = "years"
@@ -95,27 +106,29 @@ status = "sourced"
 source = "NREL ATB 2023 assumes a 15-year life for utility-scale lithium-ion (https://atb.nrel.gov/electricity/2023/utility-scale_battery_storage)."
 
 [finance.discount_rate]
-value = 0.08
+value = 0.089
 unit = "real, pre-tax, per year"
-status = "guess"
-source = """GUESS within the range of UK hurdle rates for merchant electricity assets. The current \
-reference is CEPA for DESNZ, 'Hurdle rate estimates for electricity sector technologies' (30 July 2025), \
-https://www.gov.uk/government/publications/hurdle-rate-estimates-for-electricity-sector-technologies ; \
-its storage figure was not checked."""
-
+status = "sourced"
+source = """CEPA for DESNZ, 'Hurdle rate estimates for electricity sector technologies' (30 July 2025, \
+published 6 October 2025), Table E.1: lithium batteries 8.90 %, pre-tax real (CPI), mid-point at 50 % \
+gearing, base revenue model 'largely merchant (save for a CM contract)'; Table 5.14 gives the range \
+7.3 % to 10.6 %. https://assets.publishing.service.gov.uk/media/68cd1d818c44a661b4995d9f/cepa-desnz-hurdle-rates-electricity.pdf"""
 [markets.eur_to_gbp]
-value = 0.85
+value = 0.8568
 unit = "GBP per EUR"
-status = "guess"
-source = """GUESS: roughly the 2025 average exchange rate. One fixed rate converts Spanish \
-prices to GBP so the two markets can be compared; replace with the Bank of England \
-or ECB 2025 average."""
-
+status = "sourced"
+source = """ECB euro foreign exchange reference rate, pound sterling, annual average 2025: \
+0.8567923 (series EXR.A.GBP.EUR.SP00.A), \
+https://data-api.ecb.europa.eu/service/data/EXR/A.GBP.EUR.SP00.A?format=csvdata . One fixed rate \
+converts Spanish prices to GBP so the two markets can be compared."""
 [reserve.duration_h]
 value = 0.25
 unit = "hours at full reserved power"
-status = "guess"
-source = """GUESS, to be checked against the NESO Dynamic Containment service terms: the \
-energy a provider must hold so it can sustain its full contracted response, taken as \
-15 minutes either side (enough stored energy for DC Low, enough empty room for DC High). \
-A longer requirement leaves less of the battery free for arbitrage."""
+status = "sourced"
+source = """NESO, 'Dynamic Response Services Provider Guidance' v14 (June 2026), Energy Requirement \
+and Duration: 'Delivery Duration ... fifteen (15) minutes (DC)'; Response Energy Volume = Contracted \
+Quantity x Delivery Duration (https://www.neso.energy/document/276606/download). NESO Response \
+Services Service Terms v5 (effective 2 September 2025), paragraph 6.7(i): 'Response shall be \
+delivered for a continuous period not less than the Delivery Duration' \
+(https://www.neso.energy/document/367526/download). The same duration applies to DC Low (stored \
+energy) and DC High (empty room)."""
