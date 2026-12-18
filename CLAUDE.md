@@ -16,6 +16,8 @@ README.md              what the project does and how to run it
 TECHNICAL_DEBT.md      known issues worth fixing later
 pyproject.toml         pytest configuration
 requirements.txt       runtime and test dependencies
+config/
+  assumptions.toml     investment assumptions, each with unit, source and status
 docs/
   PLAN.md              research plan, stages and maths
   ARCHITECTURE.md      modules, data flow, key decisions
@@ -38,15 +40,17 @@ python src/battery_lp.py --sample-days       # five chosen 2025 days, charts in 
 python src/backtest.py                # every 2025 day, LP against the baseline, results/
 python src/forecast.py                # fit forecasts on 2024, MAE on 2025, results/
 python src/uncertainty.py             # forecast-then-optimise and Monte Carlo, results/
+python src/finance.py                 # NPV, IRR, payback, LCOS, P(NPV > 0), results/
 python src/price_summary.py           # statistics for a year of GB prices
 python -m pytest                      # run all tests
 ```
 
 ## Coding conventions
 
-- Python 3.10+, British English in comments and docs.
+- Python 3.11+ (for `tomllib`), British English in comments and docs.
 - `snake_case` for functions and variables, `UPPER_CASE` for module-level constants.
 - Every physical or financial constant has a name and a unit in a comment (`E_MAX = 100.0  # MWh`). No unexplained numbers in formulas.
+- Investment assumptions live in `config/assumptions.toml` with a unit, a source and a status (`sourced`, `derived` or `guess`). Never present a guess as a sourced figure.
 - Use type hints on public functions.
 - Docstrings explain the maths and the non-obvious; do not document the obvious.
 - Imports: standard library, then third-party, then local, each group separated by a blank line.
