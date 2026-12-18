@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import battery_lp as m
+import optimiser as m
 from battery import Battery
 from finance import (FinanceAssumptions, TradingYear, augmentation_costs, capacity_profile,
                      capex, cash_flows, evaluate, irr, lcos, load_assumptions, npv, npv_distribution,

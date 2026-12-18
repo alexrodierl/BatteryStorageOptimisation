@@ -16,36 +16,43 @@ Run:  python src/sensitivity.py     (GB 2025, revenue from the LP planned on the
    (max - min) by f. The break-even f* solves NPV(f) = 0 and gives the break-even
    average daily spread f* x (2025 average spread).
 
-Writes results/tornado_2025.png, results/break_even_2025.png and results/sensitivity_2025.csv.
+3. The inputs that are still guesses (status "guess" in config/assumptions.toml), each
+   moved by GUESS_CHANGE either way, for arbitrage only and stacked, both strategies.
+   A round-trip efficiency 25 % higher than 90 % is impossible, so for efficiency the
+   change is applied to the losses (1 - eta_rt) instead.
+
+Writes results/tornado_2025.png, results/break_even_2025.png, results/sensitivity_2025.csv
+and results/guesses_2025.csv.
 """
 
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from pathlib import Path
 
-import numpy as np
 import pandas as pd
 from scipy.optimize import brentq
 
 from backtest import schedule_year
 from battery import DEFAULT_BATTERY, Battery
-from battery_lp import DEGRADATION_COST, RESULTS
 from data import fetch_dc_prices, fetch_prices
 from finance import (FinanceAssumptions, TradingYear, capex, cash_flows, load_assumptions, npv,
                      trading_year)
-from forecast import TEST_YEAR, TRAIN_YEAR, lagged, local_dates, year
+from forecast import TEST_YEAR, lagged, local_dates, year
+from optimiser import DEGRADATION_COST
+from plotting import RESULTS, plot_break_even, plot_tornado
 from price_summary import daily_spread
 from uncertainty import plans
 
 STRATEGIES = ("forecast", "perfect foresight")
 CAPEX_RANGE = (0.75, 1.25)               # x base capex (BNEF regional spread is wider)
-DISCOUNT_RANGE = (0.06, 0.10)            # real discount rate
+DISCOUNT_RANGE = (0.073, 0.106)          # real discount rate: CEPA 2025 range for lithium BESS
 EFFICIENCY_RANGE = (0.85, 0.95)          # round trip
-WEAR_RANGE = (5.0, 20.0)                 # LP wear charge, GBP/MWh discharged
+WEAR_RANGE = (5.0, 30.0)                 # LP wear charge, GBP/MWh discharged (30: whole cell cost over cycle life)
 DURATIONS_H = (1.0, 4.0)                 # hours at the base power
 VOLATILITY_RANGE = (0.75, 1.25)          # x every daily spread
 VOLATILITY_GRID = (0.75, 1.0, 1.5, 2.0, 2.5, 3.0)
-VOLATILITY_SEARCH = (1.0, 6.0)           # bracket for the break-even spread factor
+VOLATILITY_SEARCH = (0.25, 6.0)          # bracket for the break-even spread factor
+GUESS_CHANGE = 0.25                      # +/- fraction applied to each input that is still a guess
+CASES = {"arbitrage only": 0.0, "stacked": 1.0}   # reserve_factor of each revenue case
 
 
 @dataclass(frozen=True)
@@ -53,14 +60,18 @@ class Scenario:
     """
     Everything that changes the battery's schedule (and so its revenue).
 
-    reserve_factor scales TEST_YEAR's Dynamic Containment prices: 0 is arbitrage only
-    (the Stage 5 to 7 case), 1 stacks DC at 2025 prices, 0.5 at half of them.
+    reserve_factor scales the year's Dynamic Containment prices: 0 is arbitrage only
+    (the Stage 5 to 7 case), 1 stacks DC at that year's prices, 0.5 at half of them.
+    headroom=False drops the reserve's state-of-charge rows (an upper bound; see Reserve).
+    year is the traded year; the forecast is fitted on the year before it.
     """
     battery: Battery = DEFAULT_BATTERY
     deg_cost: float = DEGRADATION_COST
     volatility: float = 1.0
     strategy: str = "forecast"
     reserve_factor: float = 0.0
+    headroom: bool = True
+    year: int = TEST_YEAR
 
 
 def scale_volatility(prices: pd.Series, factor: float) -> pd.Series:
@@ -71,15 +82,15 @@ def scale_volatility(prices: pd.Series, factor: float) -> pd.Series:
 
 
 @lru_cache(maxsize=None)
-def price_history() -> pd.Series:
-    """TRAIN_YEAR and TEST_YEAR GB prices, read once (from the cache in data/)."""
-    return fetch_prices(f"{TRAIN_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
+def price_history(test_year: int = TEST_YEAR) -> pd.Series:
+    """GB prices for test_year and the year before it (to fit the forecast), read once (cache in data/)."""
+    return fetch_prices(f"{test_year - 1}-01-01", f"{test_year + 1}-01-01")
 
 
 @lru_cache(maxsize=None)
-def reserve_history() -> pd.DataFrame:
-    """TEST_YEAR Dynamic Containment prices on the GB half-hour grid (cache in data/)."""
-    return fetch_dc_prices(f"{TEST_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
+def reserve_history(test_year: int = TEST_YEAR) -> pd.DataFrame:
+    """test_year Dynamic Containment prices on the half-hour grid of its EFA days (cache in data/)."""
+    return fetch_dc_prices(f"{test_year}-01-01", f"{test_year + 1}-01-01", efa=True)
 
 
 def reserve_plan(reserve: pd.DataFrame, strategy: str) -> pd.DataFrame:
@@ -96,29 +107,33 @@ def reserve_plan(reserve: pd.DataFrame, strategy: str) -> pd.DataFrame:
 
 def annual_trading(scenario: Scenario, history: pd.Series | None = None) -> TradingYear:
     """
-    TEST_YEAR trading under a scenario, settled at the real prices. With the "forecast"
-    strategy the regression is refitted on the scaled TRAIN_YEAR prices and the LP plans
+    Trading in scenario.year, settled at the real prices. With the "forecast" strategy
+    the regression is refitted on the scaled prices of the year before and the LP plans
     on it; "perfect foresight" plans on the real prices. With reserve_factor > 0 the LP
     also stacks Dynamic Containment (prices scaled by the factor; see reserve_plan()).
     """
     if scenario.strategy not in STRATEGIES:
         raise ValueError(f"unknown strategy {scenario.strategy!r}")
-    history = scale_volatility(price_history() if history is None else history, scenario.volatility)
-    prices = year(history, TEST_YEAR)
-    plan = plans(history)["regression forecast"] if scenario.strategy == "forecast" else None
+    y = scenario.year
+    history = scale_volatility(price_history(y) if history is None else history, scenario.volatility)
+    stacked = scenario.reserve_factor > 0         # stacking runs on EFA days (23:00 to 23:00)
+    prices = year(history, y, efa=stacked)
+    plan = (plans(history, efa=stacked, test_year=y)["regression forecast"]
+            if scenario.strategy == "forecast" else None)
     reserve = offer = None
     if scenario.reserve_factor > 0:
-        dc = reserve_history()
+        dc = reserve_history(y)
         reserve = dc.assign(low=dc["low"] * scenario.reserve_factor,
                             high=dc["high"] * scenario.reserve_factor)
         offer = reserve_plan(reserve, scenario.strategy)
     schedule = schedule_year(prices, "lp", scenario.deg_cost, plan_prices=plan,
-                             battery=scenario.battery, reserve_plan=offer)
+                             battery=scenario.battery, reserve_plan=offer,
+                             headroom=scenario.headroom)
     return trading_year(prices, schedule, reserve_prices=reserve)
 
 
 def annual_net_revenue(scenario: Scenario, history: pd.Series | None = None) -> float:
-    """TEST_YEAR net revenue (arbitrage sales - purchases, plus any reserve payments), GBP."""
+    """Net revenue in scenario.year (arbitrage sales - purchases, plus any reserve payments), GBP."""
     return annual_trading(scenario, history).net_revenue
 
 
@@ -165,6 +180,35 @@ def tornado(a: FinanceAssumptions) -> pd.DataFrame:
     return out.sort_values("swing", ascending=False).reset_index(drop=True)
 
 
+def guess_table(a: FinanceAssumptions, change: float = GUESS_CHANGE) -> pd.DataFrame:
+    """
+    NPV with each input that is still a guess moved by -change and +change, for every
+    revenue case and strategy. Fixed O&M changes the cash flows only; the design and
+    efficiency change the schedule, so the LP is re-run. Design size moves power and
+    energy together (same duration); energy alone moves the duration.
+    """
+    b = DEFAULT_BATTERY
+    variants = {
+        "fixed O&M": lambda f: (replace(a, fixed_om=a.fixed_om * f), b),
+        "round-trip losses": lambda f: (a, replace(b, eta_rt=1.0 - (1.0 - b.eta_rt) * f)),
+        "design size (power and energy)": lambda f: (a, replace(b, power_mw=b.power_mw * f,
+                                                                 energy_mwh=b.energy_mwh * f)),
+        "energy at fixed power": lambda f: (a, replace(b, energy_mwh=b.energy_mwh * f)),
+    }
+    rows = []
+    for name, vary in variants.items():
+        for case, factor in CASES.items():
+            for strategy in STRATEGIES:
+                base = Scenario(strategy=strategy, reserve_factor=factor)
+                npvs = []
+                for f in (1.0 - change, 1.0 + change):
+                    a_f, b_f = vary(f)
+                    npvs.append(project_npv(a_f, replace(base, battery=b_f)))
+                rows.append({"input": name, "case": case, "strategy": strategy,
+                             "npv_base": project_npv(a, base), "npv_low": npvs[0], "npv_high": npvs[1]})
+    return pd.DataFrame(rows)
+
+
 def break_even_capex(a: FinanceAssumptions, scenario: Scenario = Scenario()) -> float:
     """Total capex per kW at which NPV = 0 (energy and power parts scaled together)."""
     def at(scale: float) -> float:
@@ -174,69 +218,19 @@ def break_even_capex(a: FinanceAssumptions, scenario: Scenario = Scenario()) -> 
     return scale * capex(a, scenario.battery) / (scenario.battery.power_mw * 1000.0)
 
 
-def break_even_volatility(a: FinanceAssumptions, strategy: str = "forecast") -> float:
-    """Spread factor f* at which NPV = 0; NaN if NPV is already positive or never turns."""
+def break_even_volatility(a: FinanceAssumptions, scenario: Scenario = Scenario()) -> float:
+    """
+    Spread factor f* at which the scenario's NPV = 0 (spreads scaled, DC prices not).
+    Searched above 1 if NPV < 0 at the year's own spreads, below 1 if not; NaN if NPV
+    does not change sign inside VOLATILITY_SEARCH.
+    """
     def at(f: float) -> float:
-        return project_npv(a, Scenario(volatility=f, strategy=strategy))
+        return project_npv(a, replace(scenario, volatility=f))
     lo, hi = VOLATILITY_SEARCH
+    lo, hi = (1.0, hi) if at(1.0) < 0 else (lo, 1.0)
     if at(lo) >= 0 or at(hi) < 0:
         return float("nan")
     return float(brentq(at, lo, hi, xtol=1e-3))
-
-
-# ---------------------------------------------------------------------------
-def plot_tornado(table: pd.DataFrame, base: float, title: str, path: Path) -> None:
-    """Horizontal bars from the base NPV to the low- and high-input NPVs."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    rows = table.iloc[::-1]                                   # largest swing at the top
-    y = np.arange(len(rows))
-    fig, ax = plt.subplots(figsize=(9, 4.5))
-    for i, (_, r) in enumerate(rows.iterrows()):
-        for value, label, colour in ((r["npv_low"], r["low"], "tab:blue"),
-                                     (r["npv_high"], r["high"], "tab:orange")):
-            ax.barh(i, (value - base) / 1e6, left=base / 1e6, color=colour, alpha=0.8)
-            ax.text(value / 1e6, i, f" {label} ", va="center", fontsize=7,
-                    ha="left" if value >= base else "right")
-    ax.axvline(base / 1e6, color="black", lw=1)
-    ax.axvline(0.0, color="grey", lw=1, ls="--")
-    ax.set_yticks(y, rows["input"])
-    ax.set_xlabel("NPV (GBP million, real). Blue: low input, orange: high input; "
-                  "black: base case; dashed: NPV = 0")
-    ax.set_title(title, fontsize=9)
-    _save(fig, path)
-
-
-def plot_break_even(curve: pd.DataFrame, base_capex: float, title: str, path: Path) -> None:
-    """Break-even capex against the spread factor, with the assumed capex marked."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, ax = plt.subplots(figsize=(8, 4))
-    for strategy in STRATEGIES:
-        part = curve[curve["strategy"] == strategy]
-        ax.plot(part["average_daily_spread"], part["break_even_capex"], marker="o", label=strategy)
-    ax.axhline(base_capex, color="black", ls="--", lw=1, label=f"base capex {base_capex:.0f} GBP/kW")
-    ax.axvline(curve["average_daily_spread"][curve["volatility"] == 1.0].iloc[0], color="grey",
-               lw=1, label=f"GB {TEST_YEAR} average spread")
-    ax.set_xlabel("average daily spread, max - min (GBP/MWh)")
-    ax.set_ylabel("break-even capex (GBP/kW)")
-    ax.set_title(title, fontsize=9)
-    ax.legend(frameon=False, fontsize=8)
-    _save(fig, path)
-
-
-def _save(fig, path: Path) -> None:
-    import matplotlib.pyplot as plt
-
-    fig.tight_layout()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
-    print(f"Chart saved to {path}")
 
 
 def main() -> None:
@@ -263,14 +257,24 @@ def main() -> None:
             rows.append({"strategy": strategy, "volatility": f, "average_daily_spread": f * spread,
                          "net_revenue": _revenue(s), "npv": project_npv(a, s),
                          "break_even_capex": break_even_capex(a, s)})
-        f_star = break_even_volatility(a, strategy)
+        f_star = break_even_volatility(a, Scenario(strategy=strategy))
         print(f"  {strategy:<18} break-even capex at {TEST_YEAR} spreads "
               f"{break_even_capex(a, Scenario(strategy=strategy)):>6.0f} GBP/kW (base {base_kw:.0f});  "
               f"break-even average daily spread {f_star * spread:>6.1f} GBP/MWh (x{f_star:.2f})")
     curve = pd.DataFrame(rows)
     print(curve.to_string(index=False, float_format=lambda x: f"{x:,.1f}"))
     plot_break_even(curve, base_kw, f"Break-even capex against daily spread (GB {TEST_YEAR} price shape)",
-                    RESULTS / f"break_even_{TEST_YEAR}.png")
+                    RESULTS / f"break_even_{TEST_YEAR}.png", TEST_YEAR)
+
+    guesses = guess_table(a)
+    print(f"\nInputs that are still guesses, each moved by {GUESS_CHANGE:.0%} (NPV, GBP; "
+          "efficiency: the losses 1 - eta_rt moved)")
+    print(f"  {'input':<32} {'case':<16} {'strategy':<18} {'-' + format(GUESS_CHANGE, '.0%'):>12} "
+          f"{'base':>12} {'+' + format(GUESS_CHANGE, '.0%'):>12}")
+    for _, r in guesses.iterrows():
+        print(f"  {r['input']:<32} {r['case']:<16} {r['strategy']:<18} {r['npv_low']:>12,.0f} "
+              f"{r['npv_base']:>12,.0f} {r['npv_high']:>12,.0f}")
+    guesses.to_csv(RESULTS / f"guesses_{TEST_YEAR}.csv", index=False, float_format="%.2f")
 
     csv = RESULTS / f"sensitivity_{TEST_YEAR}.csv"
     pd.concat([table.assign(table="tornado"), curve.assign(table="break_even")]).to_csv(

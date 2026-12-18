@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-import battery_lp as m
+import optimiser as m
 import stacking
 from finance import KW_PER_MW, capex, load_assumptions, returns
 
@@ -18,7 +18,7 @@ def test_dc_only_revenue_is_full_power_times_positive_prices():
 
 
 def test_dc_only_is_feasible_with_charge_held_at_half():
-    # DC alone needs no optimisation: holding half charge leaves the energy and the
+    # The lower bound needs no headroom rows: holding half charge leaves the energy and the
     # room a full call needs for the reference duration in both directions.
     b = m.DEFAULT_BATTERY
     need_low = m.RESERVE_DURATION_H * b.power_mw / b.eta_d

@@ -19,16 +19,16 @@ Writes results/markets_2025.png.
 from dataclasses import dataclass
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 from backtest import daily_summary, equivalent_cycles, schedule_year, uplift_pct
 from battery import DEFAULT_BATTERY
-from battery_lp import DT_GB, RESULTS
 from config import CONFIG_PATH, load_section
 from data import ES_TZ, GB_TZ, fetch_prices, fetch_prices_es
 from finance import capex, evaluate, load_assumptions, trading_year
-from forecast import TEST_YEAR, TRAIN_YEAR, mae, year
+from forecast import REFIT_WINDOW_DAYS, TEST_YEAR, TRAIN_YEAR, mae, rolling_forecast, year
+from optimiser import DT_GB
+from plotting import RESULTS, plot_markets
 from price_summary import daily_spread
 from uncertainty import plans
 
@@ -89,6 +89,7 @@ def compare(market: Market) -> dict[str, float]:
             "net_revenue": finance["net_revenue"], "npv": finance["npv"], "irr": finance["irr"],
             "lcos": finance["lcos"], "average_sale_price": finance["average_sale_price"],
             "forecast_mae": mae(forecast, prices),
+            "forecast_mae_refitted": mae(rolling_forecast(market.history, YEAR, tz=market.tz), prices),
             "lp_profit_forecast": forecast_daily["profit"].sum(),
             "share_of_perfect_pct": 100.0 * forecast_daily["profit"].sum() / lp_daily["profit"].sum(),
             "net_revenue_forecast": finance_forecast["net_revenue"],
@@ -100,34 +101,6 @@ def hourly_shape(market: Market) -> pd.Series:
     """Average price by local hour of day."""
     local = market.prices.tz_convert(market.tz)
     return local.groupby(local.index.hour).mean()
-
-
-def plot_markets(results: dict[str, dict], shapes: dict[str, pd.Series], path: Path) -> None:
-    """Average daily price shape and monthly LP profit for each market."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, (left, right) = plt.subplots(1, 2, figsize=(11, 4))
-    for name, shape in shapes.items():
-        left.plot(shape.index, shape.values, marker=".", label=name)
-    left.set_xlabel("local hour of day")
-    left.set_ylabel("average price (GBP/MWh)")
-    left.set_title(f"Average daily price shape, {YEAR}", fontsize=9)
-    left.legend(frameon=False)
-    x = np.arange(12)
-    for i, (name, r) in enumerate(results.items()):
-        monthly = r["monthly"].reindex(range(1, 13), fill_value=0.0)
-        right.bar(x + (i - 0.5) * 0.4, monthly / 1e3, width=0.4, label=name)
-    right.set_xticks(x, [pd.Timestamp(2000, m, 1).strftime("%b") for m in range(1, 13)])
-    right.set_ylabel("LP profit (GBP thousand)")
-    right.set_title(f"Monthly LP profit, 50 MW / 100 MWh, {YEAR}", fontsize=9)
-    right.legend(frameon=False)
-    fig.tight_layout()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
-    print(f"Chart saved to {path}")
 
 
 def main() -> None:
@@ -152,6 +125,7 @@ def main() -> None:
             ("average sale price (GBP/MWh)", "average_sale_price", "{:.1f}"),
             ("idle days (missing prices)", "idle_days", "{:.0f}"),
             ("forecast MAE (GBP/MWh)", "forecast_mae", "{:.2f}"),
+            (f"  refitted monthly on {REFIT_WINDOW_DAYS} days", "forecast_mae_refitted", "{:.2f}"),
             ("LP on forecast: profit after wear", "lp_profit_forecast", "{:,.0f}"),
             ("  share of perfect foresight", "share_of_perfect_pct", "{:.1f} %"),
             ("  net trading revenue (GBP)", "net_revenue_forecast", "{:,.0f}"),
@@ -160,7 +134,7 @@ def main() -> None:
     print(f"  {'':<32}" + "".join(f"{name:>14}" for name in results))
     for label, key, fmt in rows:
         print(f"  {label:<32}" + "".join(f"{fmt.format(r[key]):>14}" for r in results.values()))
-    plot_markets(results, {m.name: hourly_shape(m) for m in ms}, RESULTS / f"markets_{YEAR}.png")
+    plot_markets(results, {m.name: hourly_shape(m) for m in ms}, RESULTS / f"markets_{YEAR}.png", YEAR)
 
 
 if __name__ == "__main__":

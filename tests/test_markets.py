@@ -4,7 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import battery_lp as m
+import optimiser as m
+from battery_lp import SAMPLE_PRICES
 from data import ES_TZ, GB_TZ
 from markets import DT_ES, Market, compare, eur_to_gbp, hourly_shape
 
@@ -15,7 +16,7 @@ def market(name: str, tz: str, dt: float, days: int = 28) -> Market:
     16 December 2024: 16 days of TRAIN_YEAR to fit the forecast, then 12 days of 2025.
     """
     per_hour = int(round(1 / dt))
-    values = np.tile(np.repeat(m.SAMPLE_PRICES, per_hour), days)
+    values = np.tile(np.repeat(SAMPLE_PRICES, per_hour), days)
     start = pd.Timestamp("2024-12-16", tz=tz).tz_convert("UTC")
     index = pd.date_range(start, periods=len(values), freq=f"{int(dt * 60)}min")
     return Market(name, pd.Series(values, index=index), dt, tz)
@@ -35,7 +36,7 @@ def test_same_prices_on_any_grid_earn_the_same():
 def test_compare_reports_a_consistent_year():
     r = compare(market("Spain", ES_TZ, DT_ES))
     assert r["lp_profit"] >= r["naive_profit"] > 0
-    assert r["average_daily_spread"] == pytest.approx(m.SAMPLE_PRICES.max() - m.SAMPLE_PRICES.min())
+    assert r["average_daily_spread"] == pytest.approx(SAMPLE_PRICES.max() - SAMPLE_PRICES.min())
     assert r["idle_days"] == 0 and r["monthly"].sum() == pytest.approx(r["lp_profit"])
 
 
@@ -58,7 +59,7 @@ def test_market_trades_only_the_test_year():
 
 def test_hourly_shape_is_in_local_time():
     shape = hourly_shape(market("Spain", ES_TZ, DT_ES))
-    np.testing.assert_allclose(shape.to_numpy(), m.SAMPLE_PRICES)
+    np.testing.assert_allclose(shape.to_numpy(), SAMPLE_PRICES)
 
 
 def test_exchange_rate_comes_from_the_config():

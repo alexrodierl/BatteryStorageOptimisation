@@ -64,6 +64,7 @@ NESO_SQL_URL = "https://api.neso.energy/api/3/action/datastore_search_sql"
 # EAC Results Summary resources, one per financial year (April to March); the current
 # year's resource is replaced by an archive copy when the year ends.
 EAC_SUMMARY_RESOURCES = (
+    "be5c6b0d-a335-4859-93f2-389585b4e9a1",   # FY2023 (archive): EAC from Nov 2023 to Mar 2024
     "ab130833-3ce4-4361-90fb-69fa3cf30f15",   # FY2024 (archive): Apr 2024 to Mar 2025
     "be55ee51-b79e-47da-b71e-a0f8865d9d66",   # FY2025 (archive): Apr 2025 to Mar 2026
     "596f29ac-0387-4ba4-a6d3-95c243140707",   # current financial year
@@ -71,6 +72,8 @@ EAC_SUMMARY_RESOURCES = (
 DC_PRODUCTS = {"DCL": "low", "DCH": "high"}   # Dynamic Containment Low and High
 DC_CACHE_PATH = REPO_ROOT / "data" / "prices_dc.csv"
 EFA_BLOCK_HOURS = 4        # hours per EFA block (local time: 3 or 5 on clock-change nights)
+EFA_DAY_OFFSET = pd.Timedelta(hours=1)   # an EFA day runs 23:00 to 23:00 local: day D starts at
+                                         # 23:00 on D-1, so local time + 1 hour falls on date D
 
 
 # ---------------------------------------------------------------------------
@@ -332,12 +335,14 @@ def reserve_on_grid(blocks: pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFra
 
 
 def fetch_dc_prices(start: TimeLike, end: TimeLike, cache_path: Path = DC_CACHE_PATH,
-                    refresh: bool = False) -> pd.DataFrame:
+                    refresh: bool = False, efa: bool = False) -> pd.DataFrame:
     """
-    Dynamic Containment prices on the half-hourly UTC grid of [start, end) (GB days);
-    blocks cached in data/prices_dc.csv. See reserve_on_grid() for the columns.
+    Dynamic Containment prices on the half-hourly UTC grid of [start, end) (GB days, or
+    EFA days with efa=True: each starts at 23:00 the evening before); blocks cached in
+    data/prices_dc.csv. See reserve_on_grid() for the columns.
     """
-    first, last = _utc(pd.Timestamp(start, tz=GB_TZ)), _utc(pd.Timestamp(end, tz=GB_TZ))
+    shift = EFA_DAY_OFFSET if efa else pd.Timedelta(0)
+    first, last = (_utc(pd.Timestamp(t, tz=GB_TZ) - shift) for t in (start, end))
     grid = pd.date_range(first, last, freq=FREQ, inclusive="left", name="startTime")
     longest = pd.Timedelta(hours=EFA_BLOCK_HOURS + 1)           # a 5-hour clock-change block
     block_window = (first - longest, last)                       # includes the block running at `first`
@@ -346,9 +351,13 @@ def fetch_dc_prices(start: TimeLike, end: TimeLike, cache_path: Path = DC_CACHE_
         cache = pd.read_csv(cache_path, parse_dates=["block_start"], index_col="block_start")
         cache.index = pd.DatetimeIndex(cache.index).tz_convert("UTC")
         if not (cache.index.min() <= first and cache.index.max() >= last - longest):
+            # Download the union of the cached and requested spans, so the cache stays one
+            # unbroken span and a check on its two ends is enough.
+            block_window = (min(block_window[0], cache.index.min()),
+                            max(block_window[1], cache.index.max() + longest))
             cache = None
     if cache is None:
-        print(f"Downloading Dynamic Containment prices {start} to {end} from NESO ...")
+        print(f"Downloading Dynamic Containment prices {block_window[0]} to {block_window[1]} from NESO ...")
         cache = download_dc_blocks(*block_window)
         Path(cache_path).parent.mkdir(parents=True, exist_ok=True)
         cache.to_csv(cache_path, float_format="%.2f")
@@ -359,21 +368,30 @@ def fetch_dc_prices(start: TimeLike, end: TimeLike, cache_path: Path = DC_CACHE_
 # ---------------------------------------------------------------------------
 # 4. Picking out days
 # ---------------------------------------------------------------------------
-def by_day(prices: pd.Series, tz: str = GB_TZ) -> SeriesGroupBy:
-    """Group prices by local calendar day (GB by default; ES_TZ for Spain)."""
-    local = prices.tz_convert(tz)
-    return local.groupby(local.index.date)
-
-
-def prices_for_day(prices: pd.Series, date: TimeLike) -> np.ndarray:
+def day_keys(index: pd.DatetimeIndex, tz: str = GB_TZ, efa: bool = False) -> np.ndarray:
     """
-    Prices for one GB calendar day (London time), as a numpy array.
+    The day each timestamp belongs to, as datetime.date: its local calendar day in `tz`,
+    or with efa=True its EFA day (23:00 to 23:00 local, named after the day it ends on).
+    """
+    local = index.tz_convert(tz)
+    return (local + EFA_DAY_OFFSET if efa else local).date
+
+
+def by_day(prices: pd.Series, tz: str = GB_TZ, efa: bool = False) -> SeriesGroupBy:
+    """Group prices by local calendar day (GB by default; ES_TZ for Spain), or by EFA day."""
+    local = prices.tz_convert(tz)
+    return local.groupby(day_keys(prices.index, tz, efa))
+
+
+def prices_for_day(prices: pd.Series, date: TimeLike, efa: bool = False) -> np.ndarray:
+    """
+    Prices for one GB calendar day (London time), or one EFA day, as a numpy array.
 
     Usually 48 values; 46 on the day clocks go forward, 50 when they go back.
     Raises ValueError if the day is missing or has unfilled gaps.
     """
     local = prices.tz_convert(GB_TZ)
-    day = local[local.index.date == pd.Timestamp(date).date()]
+    day = local[day_keys(prices.index, efa=efa) == pd.Timestamp(date).date()]
     if day.empty:
         raise ValueError(f"No prices for {date}")
     if day.isna().any():

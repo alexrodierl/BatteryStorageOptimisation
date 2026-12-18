@@ -88,3 +88,39 @@ def test_reserve_plan_is_yesterdays_price_for_the_forecast():
     pd.testing.assert_series_equal(plan["block"], dc["block"])  # block boundaries are known
     assert sens.reserve_plan(dc, "perfect foresight") is dc
 
+
+
+def test_break_even_volatility_searches_below_one_when_already_profitable(stub_revenue):
+    # Cheap enough to pay at today's spreads, not at a quarter of them: f* lies in (0.25, 1).
+    a = load_assumptions()
+    cheap = replace(a, capex_energy=a.capex_energy * 0.3, capex_power=a.capex_power * 0.3)
+    f = sens.break_even_volatility(cheap)
+    assert 0.25 < f < 1.0
+    assert sens.project_npv(cheap, sens.Scenario(volatility=f)) == pytest.approx(0.0, abs=50_000)
+
+
+def test_scenario_year_trades_that_year_on_a_forecast_fitted_the_year_before():
+    # Daily shape whose amplitude doubles from 2024 to 2025: the year field picks the
+    # traded year, and only prices of that year are settled.
+    index = pd.date_range("2023-01-01", "2026-01-01", freq="30min", tz="UTC", inclusive="left")
+    hours = index.hour + index.minute / 60
+    amplitude = np.where(index.year >= 2025, 60.0, 30.0)
+    history = pd.Series(70 + amplitude * np.sin(2 * np.pi * hours / 24), index=index)
+    revenue = {y: sens.annual_net_revenue(sens.Scenario(strategy="perfect foresight", year=y), history)
+               for y in (2024, 2025)}
+    assert revenue[2025] > 1.9 * revenue[2024] > 0
+    forecast = sens.annual_net_revenue(sens.Scenario(year=2024), history)
+    assert 0 < forecast <= revenue[2024] + 1e-6
+
+
+def test_guess_table_moves_each_guess_both_ways(stub_revenue):
+    a = load_assumptions()
+    table = sens.guess_table(a)
+    assert set(table["input"]) == {"fixed O&M", "round-trip losses", "design size (power and energy)",
+                                   "energy at fixed power"}
+    assert len(table) == 4 * len(sens.CASES) * len(sens.STRATEGIES)
+    om = table[table["input"] == "fixed O&M"].iloc[0]
+    assert om["npv_low"] > om["npv_base"] > om["npv_high"]          # cheaper upkeep, higher NPV
+    # Stubbed revenue ignores the design, so a bigger battery only adds capex.
+    size = table[table["input"] == "design size (power and energy)"].iloc[0]
+    assert size["npv_low"] > size["npv_base"] > size["npv_high"]

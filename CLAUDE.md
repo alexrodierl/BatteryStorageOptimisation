@@ -6,7 +6,7 @@ Standing instructions for anyone (human or Claude) working in this repository.
 
 A Python research project: a linear-programming model that schedules a grid-scale battery against day-ahead electricity prices (GB and Spain), then evaluates whether the battery is a worthwhile investment. The full staged plan is in `docs/PLAN.md`; how the code fits together is in `docs/ARCHITECTURE.md`.
 
-The owner, Alex, writes significant parts of the code to learn. Where a function is marked `TODO (Alex)`, do not implement it unless Alex asks; explain and guide instead.
+The owner, Alex, no longer writes code in this repository: implement everything a task asks for in full, and leave no function for the owner to write.
 
 ## Directory structure
 
@@ -38,19 +38,21 @@ Add new folders only when there is code to put in them. Planned additions (extra
 
 ```bash
 pip install -r requirements.txt
-python src/battery_lp.py              # run the model on the built-in sample day
+python src/battery_lp.py              # run the model (src/optimiser.py) on the built-in sample day
 python src/battery_lp.py prices.csv   # run on a price file (one price per line)
 python src/battery_lp.py --date 2025-06-21   # run on one real GB day
 python src/battery_lp.py --sample-days       # five chosen 2025 days, charts in results/
 python src/backtest.py                # every 2025 day, LP against the baseline, results/
+python src/backtest.py 2024           # the same for every 2024 day
 python src/forecast.py                # fit forecasts on 2024, MAE on 2025, results/
 python src/uncertainty.py             # forecast-then-optimise and Monte Carlo, results/
 python src/finance.py                 # NPV, IRR, payback, LCOS, P(NPV > 0), results/
 python src/sensitivity.py             # tornado chart and break-even capex and spread, results/
 python src/markets.py                 # GB against Spain, 2025, perfect foresight and forecast, results/
 python src/stacking.py                # arbitrage plus Dynamic Containment, revenue by source, NPV, results/
+python src/robustness.py              # 2024 against 2025, and P(NPV > 0) at 2024 to 2025 price levels, results/
 python src/price_summary.py           # statistics for a year of GB prices
-python src/rebuild.py                 # empty results/ and rebuild every result and chart (about 1 minute)
+python src/rebuild.py                 # empty results/ and rebuild every result and chart (about 4 minutes)
 streamlit run app/dashboard.py        # interactive dashboard in the browser
 python -m pytest                      # run all tests
 ```

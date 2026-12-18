@@ -2,25 +2,32 @@
 
 **Question:** under what market conditions does a grid-scale battery earn enough from day-ahead electricity price arbitrage, alone or stacked with frequency response, to justify its capital cost?
 
-This project schedules a 50 MW / 100 MWh battery against every half-hour of real 2025 GB prices (and every quarter-hour of Spanish prices) with a linear programme, forecasts prices the way a real operator must, puts the revenue through a 15-year investment model, and finds the break-even conditions.
+This project schedules a 50 MW / 100 MWh battery against every half-hour of real GB prices in 2024 and 2025 (and every quarter-hour of Spanish prices in 2025) with a linear programme, alone or stacked with Dynamic Containment frequency response, forecasts prices the way a real operator must, puts the revenue through a 15-year investment model with sourced costs, and finds the break-even conditions.
 
-## Headline results (2025)
+## Headline results
+
+Capex 390 GBP/kW, 15-year life, 8.9 % real hurdle rate (CEPA for DESNZ). "Forecast" plans each day on a regression forecast fitted on the year before and is paid the real prices.
+
+| GB | 2025 NPV (IRR) | 2024 NPV (IRR) | Break-even capex, 2025 | Break-even daily spread, 2025 |
+|---|---:|---:|---:|---:|
+| Arbitrage only, forecast | **−11.7m GBP** (−4.1 %) | −12.7m (−5.6 %) | 191 GBP/kW | 120 GBP/MWh |
+| Arbitrage only, perfect foresight | −5.6m (3.4 %) | −7.6m (1.2 %) | 295 GBP/kW | 91 GBP/MWh |
+| Arbitrage + DC, forecast | **−1.1m GBP** (7.9 %) | −6.5m (2.5 %) | 371 GBP/kW | 81 GBP/MWh |
+| Arbitrage + DC, perfect foresight | +4.5m (12.8 %) | −2.0m (7.0 %) | 467 GBP/kW | 51 GBP/MWh |
+
+GB's average daily spread (highest minus lowest price) was 73 GBP/MWh in 2025 and 66 in 2024.
 
 | | Result |
 |---|---|
-| LP profit with perfect foresight, GB | **1.86m GBP**, 34 % more than a rule-of-thumb baseline |
-| Profit when planning on a regression forecast | **1.12m GBP**: 60 % kept; perfect information worth **0.74m GBP a year** |
-| Monte Carlo, 1,000 simulated years | mean 1.06m, 5th–95th percentile 0.92m–1.22m GBP |
-| GB investment case (400 GBP/kW, 15 years, 8 % real) | NPV **−10.4m GBP**, IRR −2.3 %, P(NPV > 0) = **0 %** |
-| Break-even capex at 2025 GB spreads | **220 GBP/kW** (forecasting), 331 GBP/kW (perfect foresight) |
-| Break-even average daily spread at 400 GBP/kW | **112 GBP/MWh** (forecasting), 85 GBP/MWh (perfect foresight); GB 2025 was 73 |
-| Spain, same battery, perfect foresight | spread 85 GBP/MWh, NPV **+2.3m GBP**, IRR 9.9 % |
-| Spain, planning on its own regression forecast | 88 % of perfect profit kept; NPV **−0.1m GBP**, IRR 7.9 % (break-even) |
-| GB, Dynamic Containment alone | 2.81m GBP a year; NPV **−0.4m GBP**, IRR 7.7 % |
-| GB, DC stacked on forecast arbitrage | 2.88m GBP a year; NPV **+0.1m GBP**, IRR 8.1 %; break-even capex 402 GBP/kW |
-| Same, DC prices −25 % / −50 % | NPV −3.7m / −7.0m GBP |
+| LP against a rule-of-thumb baseline, GB 2025 | 1.74m GBP after wear, **32 %** more |
+| Planning on a forecast, GB / Spain | keeps **57 %** / **88 %** of perfect-foresight profit; perfect information worth 0.75m GBP a year in GB |
+| Spain 2025, arbitrage only | spread 86 GBP/MWh; NPV **+0.45m** (9.3 %) with perfect foresight, **−1.9m** (7.1 %) on a forecast |
+| P(NPV > 0), arbitrage only | **0 %** over forecast errors and over 2024 to 2025 price levels |
+| P(NPV > 0), stacked, forecast | **0 %** with independent years; **21.5 %** if one 2024 to 2025 price level holds for life |
+| DC prices −25 % / −50 % (stacked, forecast) | NPV −4.6m / −8.1m GBP |
+| State-of-charge headroom for DC | costs 0.48m GBP a year (perfect foresight) |
 
-**Answer:** arbitrage alone pays when the average gap between a day's highest and lowest price is above about 85 GBP/MWh for a perfectly informed operator, or about 110 GBP/MWh for one that forecasts, at today's capex. With a realistic forecast Spain sits at break-even and GB far below. Stacking Dynamic Containment makes a GB battery roughly break-even to modestly profitable at 2025 DC prices, but a 25 % fall in those prices, smaller than their swings since 2023, turns it negative. At 400 GBP/kW a 2-hour battery is not a robust merchant investment in either market.
+**Answer:** a 2-hour battery at 390 GBP/kW does not pay on day-ahead arbitrage in GB or Spain, in 2024 or 2025. Arbitrage needs an average daily spread of about 120 GBP/MWh for a forecasting operator (90 with perfect foresight), the same in both years. Stacking Dynamic Containment brings a GB battery close at 2025 DC prices, but not at 2024's, which were 35 % lower. Of the inputs that are still guesses (fixed O&M, round-trip efficiency, design size), none changes the answer when moved by ±25 %, except that a shorter 1.5-hour design turns the stacked forecasting case positive (+2.0m GBP).
 
 ![Break-even capex against price spread](results/break_even_2025.png)
 
@@ -28,13 +35,13 @@ The full write-up, with method, charts and limitations, is in **[docs/REPORT.md]
 
 ## Method in brief
 
-1. **Optimise.** For each day, a linear programme (SciPy HiGHS) chooses charge and discharge power to maximise revenue minus a wear charge, subject to the energy balance, power limits, capacity limits and a 90 % round-trip efficiency.
-2. **Forecast.** Tomorrow's prices are forecast using only data available today: a naive same-time-last-week forecast, and a least-squares regression on lagged prices, time of day and day of week (MAE 18.95 against 26.39 GBP/MWh on unseen 2025 data).
+1. **Optimise.** For each day, a linear programme (SciPy HiGHS) chooses charge and discharge power to maximise revenue minus a wear charge derived from LFP cycle life, subject to the energy balance, power limits, capacity limits and a 90 % round-trip efficiency. A day where the LP would charge and discharge at once is re-solved as a mixed-integer programme.
+2. **Forecast.** Tomorrow's prices are forecast using only data available today: a naive same-time-last-week forecast, and a least-squares regression on lagged prices, time of day and day of week (MAE 18.95 against 26.39 GBP/MWh on unseen 2025 data). A monthly rolling refit was tested and rejected.
 3. **Settle.** The LP plans on the forecast and is paid the real prices; the gap to perfect foresight is the value of perfect information.
-4. **Simulate.** A block bootstrap of forecast errors gives 1,000 price years and a revenue distribution.
-5. **Value.** NPV, IRR, payback and LCOS with capacity fade and augmentation; every assumption is sourced or marked as a guess in [config/assumptions.toml](config/assumptions.toml).
-6. **Stress.** A tornado chart and exact break-evens for capex and price spread; the backtest is repeated on Spanish OMIE prices, with perfect foresight and with a Spanish forecast.
-7. **Stack.** Each half-hour the LP splits power between arbitrage and reserved Dynamic Containment availability (NESO clearing prices), keeping energy and room to deliver it; NPV is recomputed with DC prices at 100, 75 and 50 %.
+4. **Simulate.** A block bootstrap of forecast errors, and whole years of 2024 to 2025 price levels, give revenue distributions and P(NPV > 0).
+5. **Value.** NPV, IRR, payback and LCOS with capacity fade and augmentation; every assumption is sourced, derived or marked as a guess in [config/assumptions.toml](config/assumptions.toml).
+6. **Stress.** A tornado chart, exact break-evens for capex and price spread, each remaining guess moved by ±25 %, Spain against GB, and 2024 against 2025.
+7. **Stack.** On EFA days, the LP splits power between arbitrage and Dynamic Containment availability (NESO clearing prices), keeping enough energy and free room to deliver the reserve for 15 minutes; NPV is recomputed with DC prices at 100, 75 and 50 %.
 
 ![Tornado chart](results/tornado_2025.png)
 
@@ -45,7 +52,7 @@ Python 3.11 or later; the pinned versions in `requirements.txt` are tested on Py
 ```bash
 pip install -r requirements.txt
 python -m pytest                             # run the tests
-python src/rebuild.py                        # rebuild every result and chart from scratch (about 1 minute)
+python src/rebuild.py                        # rebuild every result and chart from scratch (about 4 minutes)
 streamlit run app/dashboard.py               # interactive dashboard
 ```
 
@@ -54,18 +61,20 @@ The rebuild empties `results/` and reproduces the committed files exactly (check
 ```bash
 python src/battery_lp.py --date 2025-06-21   # schedule one real GB day
 python src/backtest.py                       # every 2025 day, LP against the baseline
+python src/backtest.py 2024                  # the same for 2024
 python src/forecast.py                       # forecast errors (MAE, RMSE)
 python src/uncertainty.py                    # forecast-then-optimise and Monte Carlo
 python src/finance.py                        # NPV, IRR, payback, LCOS, P(NPV > 0)
 python src/sensitivity.py                    # tornado chart and break-evens
 python src/markets.py                        # GB against Spain
 python src/stacking.py                       # arbitrage plus Dynamic Containment
+python src/robustness.py                     # 2024 against 2025; NPV at 2024 to 2025 price levels
 python src/rebuild.py                        # every result and chart, in order
 ```
 
 ### Dashboard
 
-`streamlit run app/dashboard.py` opens a page in the browser (http://localhost:8501). Sliders set power, capacity, round-trip efficiency, the LP's wear charge and energy capex; the page reruns a full year of forecast-then-optimise trading for that design (about 2 seconds, then cached) and shows net revenue, capex, NPV, IRR and payback. Pick a date to see that day's prices, schedule and state of charge. The Monte Carlo histogram, NPV distribution, tornado and break-even charts are shown from `results/`.
+`streamlit run app/dashboard.py` opens a page in the browser (http://localhost:8501). Sliders set power, capacity, round-trip efficiency, the LP's wear charge and energy capex; radio buttons choose arbitrage only or arbitrage plus Dynamic Containment, and perfect foresight or the forecast. The page reruns a full year of trading for that design (a few seconds, then cached) and shows net revenue (split into arbitrage and DC), capex, NPV, IRR and payback. Pick a date to see that day's prices, schedule and state of charge; in the stacked case it also shows the reserve held and the band the state of charge must stay within to deliver it. The Monte Carlo, NPV, tornado, break-even, stacking and price-level charts are shown from `results/`.
 
 ![Dashboard](docs/dashboard.png)
 
@@ -89,4 +98,4 @@ Prices come from the Elexon Insights API (GB, Market Index Data, no key), OMIE d
 
 ## Main limitations
 
-DC delivery energy is not modelled; the Balancing Mechanism and Spain's balancing services are excluded; one year of prices; five finance inputs are guesses; the battery is assumed not to move prices. Details in the [report](docs/REPORT.md#5-limitations).
+DC delivery energy is not modelled; the Balancing Mechanism and Spain's balancing services are excluded; two similar years of prices; fixed O&M, round-trip efficiency and the design size are still guesses; the battery is assumed not to move prices. Details in the [report](docs/REPORT.md#5-limitations).

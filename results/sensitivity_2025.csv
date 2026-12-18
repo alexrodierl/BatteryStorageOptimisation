@@ -1,19 +1,19 @@
 input,low,high,npv_low,npv_high,swing,table,strategy,volatility,average_daily_spread,net_revenue,npv,break_even_capex
-capex,75% of base,125% of base,-4604422.85,-16187584.87,11583162.02,tornado,,,,,,
-duration,1 h,4 h,-7947398.75,-19510393.20,11562994.45,tornado,,,,,,
-price volatility,x0.75 spreads,x1.25 spreads,-15194972.63,-5432383.00,9762589.62,tornado,,,,,,
-round-trip efficiency,85%,95%,-12794818.17,-7653140.39,5141677.78,tornado,,,,,,
-LP wear charge,5 GBP/MWh,20 GBP/MWh,-9592920.65,-12127730.80,2534810.15,tornado,,,,,,
-discount rate,6%,10%,-9146665.28,-11429589.82,2282924.54,tornado,,,,,,
-,,,,,,break_even,forecast,0.75,54.93,985636.68,-15194972.63,137.64
-,,,,,,break_even,forecast,1.00,73.24,1579016.57,-10396003.86,220.50
-,,,,,,break_even,forecast,1.50,109.86,2800956.68,-513544.88,391.13
-,,,,,,break_even,forecast,2.00,146.48,4001881.34,9198951.29,558.83
-,,,,,,break_even,forecast,2.50,183.11,5163339.95,18592265.19,721.02
-,,,,,,break_even,forecast,3.00,219.73,6299194.40,27778505.10,879.64
-,,,,,,break_even,perfect foresight,0.75,54.93,1607699.80,-10164027.80,224.50
-,,,,,,break_even,perfect foresight,1.00,73.24,2369244.11,-4005026.80,330.85
-,,,,,,break_even,perfect foresight,1.50,109.86,3910271.91,8458058.62,546.04
-,,,,,,break_even,perfect foresight,2.00,146.48,5498561.42,21303373.82,767.83
-,,,,,,break_even,perfect foresight,2.50,183.11,7097682.14,34236286.65,991.14
-,,,,,,break_even,perfect foresight,3.00,219.73,8721870.72,47371936.15,1217.94
+duration,1 h,4 h,-8375961.84,-21970301.05,13594339.21,tornado,,,,,,
+capex,75% of base,125% of base,-5969636.59,-17453668.80,11484032.21,tornado,,,,,,
+price volatility,x0.75 spreads,x1.25 spreads,-15950907.55,-7082568.66,8868338.89,tornado,,,,,,
+LP wear charge,5 GBP/MWh,30 GBP/MWh,-10494446.51,-15743117.80,5248671.30,tornado,,,,,,
+round-trip efficiency,85%,95%,-13723817.74,-9260465.74,4463352.00,tornado,,,,,,
+discount rate,7%,11%,-10981886.24,-12377549.66,1395663.42,tornado,,,,,,
+,,,,,,break_even,forecast,0.75,54.93,944153.06,-15950907.55,119.15
+,,,,,,break_even,forecast,1.00,73.24,1514541.54,-11711652.69,191.13
+,,,,,,break_even,forecast,1.50,109.86,2766485.90,-2406922.07,349.13
+,,,,,,break_even,forecast,2.00,146.48,3982194.87,6628499.09,502.55
+,,,,,,break_even,forecast,2.50,183.11,5156611.16,15357023.79,650.76
+,,,,,,break_even,forecast,3.00,219.73,6303896.75,23883907.11,795.55
+,,,,,,break_even,perfect foresight,0.75,54.93,1563346.55,-11348923.00,197.29
+,,,,,,break_even,perfect foresight,1.00,73.24,2336192.87,-5604956.18,294.83
+,,,,,,break_even,perfect foresight,1.50,109.86,3882484.38,5887428.42,489.97
+,,,,,,break_even,perfect foresight,2.00,146.48,5462775.40,17632504.98,689.40
+,,,,,,break_even,perfect foresight,2.50,183.11,7047266.92,29408800.54,889.36
+,,,,,,break_even,perfect foresight,3.00,219.73,8646175.00,41292243.27,1091.15

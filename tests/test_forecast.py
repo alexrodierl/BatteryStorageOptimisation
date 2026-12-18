@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from forecast import (PriceRegression, between, lagged, local_dates, mae, naive_forecast, rmse,
-                      year)
+                      rolling_forecast, year)
 
 CLOCKS_BACK = "2025-10-26"       # a 25-hour GB day
 CLOCKS_FORWARD = "2025-03-30"    # a 23-hour GB day
@@ -48,6 +48,27 @@ def test_forecasts_use_no_price_that_is_not_yet_known(horizon, target):
         before, after = gb_day(f(s), target), gb_day(f(changed), target)
         assert before.notna().all()
         np.testing.assert_allclose(before.to_numpy(), after.to_numpy())
+
+
+def test_monthly_refit_sees_neither_the_future_nor_data_outside_its_window():
+    # Prices from 2024 to 2025; forecasts for 2025 refitted each month on 365 days.
+    s = series("2024-01-01", 731, seed=3)
+    base = rolling_forecast(s, 2025)
+    assert set(local_dates(base.index).astype("datetime64[Y]").astype(int) + 1970) == {2025}
+    assert base.notna().all()
+
+    # Prices from 1 June 2025 are unknown before then: forecasts up to 1 June must not move.
+    days = local_dates(s.index)
+    future = rolling_forecast(s.where(days < np.datetime64("2025-06-01"), s + 1000.0), 2025)
+    known = local_dates(base.index) <= np.datetime64("2025-06-01")
+    np.testing.assert_allclose(future[known].to_numpy(), base[known].to_numpy())
+    assert not np.allclose(future[~known].to_numpy(), base[~known].to_numpy())
+
+    # The June fit uses June 2024 to May 2025 (and a week of lags): older prices cannot move it.
+    old = rolling_forecast(s.where(days >= np.datetime64("2024-05-01"), s + 1000.0), 2025)
+    june_on = local_dates(base.index) >= np.datetime64("2025-06-01")
+    np.testing.assert_allclose(old[june_on].to_numpy(), base[june_on].to_numpy())
+    assert not np.allclose(old[~june_on].to_numpy(), base[~june_on].to_numpy())
 
 
 def test_a_lag_shorter_than_the_horizon_is_refused():

@@ -1,0 +1,17 @@
+input,case,strategy,npv_base,npv_low,npv_high
+fixed O&M,arbitrage only,forecast,-11711652.69,-11118719.01,-12304586.38
+fixed O&M,arbitrage only,perfect foresight,-5604956.18,-5012022.50,-6197889.86
+fixed O&M,stacked,forecast,-1118701.88,-525768.20,-1711635.57
+fixed O&M,stacked,perfect foresight,4538591.75,5131525.43,3945658.07
+round-trip losses,arbitrage only,forecast,-11711652.69,-10437219.84,-12712135.99
+round-trip losses,arbitrage only,perfect foresight,-5604956.18,-4464705.55,-6671231.41
+round-trip losses,stacked,forecast,-1118701.88,-506720.81,-1893973.00
+round-trip losses,stacked,perfect foresight,4538591.75,5226559.03,3869382.89
+design size (power and energy),arbitrage only,forecast,-11711652.69,-8783739.50,-14639565.79
+design size (power and energy),arbitrage only,perfect foresight,-5604956.18,-4203717.11,-7006195.15
+design size (power and energy),stacked,forecast,-1118701.88,-839026.41,-1398377.42
+design size (power and energy),stacked,perfect foresight,4538591.75,3403943.85,5673239.76
+energy at fixed power,arbitrage only,forecast,-11711652.69,-9897230.45,-13746507.42
+energy at fixed power,arbitrage only,perfect foresight,-5604956.18,-5052027.92,-6631926.45
+energy at fixed power,stacked,forecast,-1118701.88,1977503.79,-4199207.98
+energy at fixed power,stacked,perfect foresight,4538591.75,6077593.64,2804809.29

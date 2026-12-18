@@ -19,16 +19,16 @@ Run:  python src/uncertainty.py     (forecasts fitted on 2024, battery traded th
 Writes results/uncertainty_<year>_histogram.png.
 """
 
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 
 from backtest import daily_summary, schedule_year, uplift_pct
 from battery import DEFAULT_BATTERY, Battery
-from battery_lp import DEGRADATION_COST, DT_GB, RESULTS, schedule_profit
 from data import GB_TZ, fetch_prices
-from forecast import TEST_YEAR, TRAIN_YEAR, PriceRegression, mae, naive_forecast, year
+from forecast import (REFIT_WINDOW_DAYS, TEST_YEAR, TRAIN_YEAR, PriceRegression, mae, naive_forecast,
+                      rolling_forecast, year)
+from optimiser import DEGRADATION_COST, DT_GB, schedule_profit
+from plotting import RESULTS, plot_profit_histogram
 
 N_YEARS = 1000          # simulated price years
 BLOCK_DAYS = 7          # length of each resampled block of errors, days
@@ -36,21 +36,24 @@ PERIODS_PER_DAY = 48    # half-hours per UTC day: blocks start at UTC midnight
 PERCENTILES = (5, 95)
 SEED = 2025             # fixed so the reported distribution reproduces
 PERFECT = "perfect foresight"
+REFITTED = "regression, refitted"   # forecast.rolling_forecast: reported for comparison only
 
 
 # ---------------------------------------------------------------------------
 # 1. Forecast-then-optimise against perfect foresight
 # ---------------------------------------------------------------------------
-def plans(history: pd.Series, tz: str = GB_TZ) -> dict[str, pd.Series]:
+def plans(history: pd.Series, tz: str = GB_TZ, efa: bool = False,
+          test_year: int = TEST_YEAR) -> dict[str, pd.Series]:
     """
-    The forecasts the LP plans each TEST_YEAR day on, fitted on TRAIN_YEAR, with days
-    in time zone `tz`. The regression falls back to the naive forecast where one of its
-    lags is missing.
+    The forecasts the LP plans each test_year day on, fitted on the year before, with
+    days in time zone `tz` (EFA days with efa=True, for stacking). The regression falls
+    back to the naive forecast where one of its lags is missing. Every value is known a
+    day ahead: the regression coefficients were fitted before test_year.
     """
     naive = naive_forecast(history, tz)
-    regression = PriceRegression.fit(year(history, TRAIN_YEAR, tz), horizon=1, tz=tz).predict(history)
-    return {"regression forecast": year(regression.fillna(naive), TEST_YEAR, tz),
-            "naive forecast": year(naive, TEST_YEAR, tz)}
+    regression = PriceRegression.fit(year(history, test_year - 1, tz), horizon=1, tz=tz).predict(history)
+    return {"regression forecast": year(regression.fillna(naive), test_year, tz, efa),
+            "naive forecast": year(naive, test_year, tz, efa)}
 
 
 def value_of_information(prices: pd.Series, forecasts: dict[str, pd.Series],
@@ -120,43 +123,17 @@ def simulate_profits(plan: pd.Series, schedule: pd.DataFrame, errors: pd.Series,
     return np.array([schedule_profit(base + e, c, d, dt, deg_cost) for e in paths])
 
 
-def plot_histogram(profits: np.ndarray, actual: float, perfect: float, title: str,
-                   path: Path) -> None:
-    """Histogram of simulated annual profit, with the actual and perfect-foresight values."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    lo, hi = np.percentile(profits, PERCENTILES)
-    fig, ax = plt.subplots(figsize=(8, 4))
-    ax.hist(profits / 1e6, bins=40, color="tab:blue", alpha=0.7)
-    ax.axvline(profits.mean() / 1e6, color="black", label=f"mean {profits.mean() / 1e6:.3f}m")
-    for v in (lo, hi):
-        ax.axvline(v / 1e6, color="black", ls="--", lw=1)
-    ax.axvline(actual / 1e6, color="tab:red", label=f"actual {TEST_YEAR} {actual / 1e6:.3f}m")
-    ax.axvline(perfect / 1e6, color="tab:green", label=f"perfect foresight {perfect / 1e6:.3f}m")
-    ax.set_xlabel("annual profit after degradation (GBP million)")
-    ax.set_ylabel("simulated years")
-    ax.set_title(title + f"; dashed: {PERCENTILES[0]}th and {PERCENTILES[1]}th percentiles",
-                 fontsize=9)
-    ax.legend(frameon=False, fontsize=8)
-    fig.tight_layout()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
-    print(f"Chart saved to {path}")
-
-
-# ---------------------------------------------------------------------------
 def main() -> None:
     """Value of perfect information and the Monte Carlo; print and save."""
     history = fetch_prices(f"{TRAIN_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
     prices = year(history, TEST_YEAR)
     forecasts = plans(history)
+    refitted = rolling_forecast(history, TEST_YEAR).fillna(forecasts["naive forecast"])
 
-    table, schedules = value_of_information(prices, forecasts)
+    table, schedules = value_of_information(prices, forecasts | {REFITTED: refitted})
     print(f"\nGB {TEST_YEAR}: LP planned on each price series, paid the real prices "
-          f"(forecasts fitted on {TRAIN_YEAR})")
+          f"(forecasts fitted on {TRAIN_YEAR}; '{REFITTED}' refitted monthly on the last "
+          f"{REFIT_WINDOW_DAYS} days)")
     print(f"  {'plan':<22} {'MAE':>6} {'profit':>12} {'% of perfect':>13} "
           f"{'gap (VoPI)':>11} {'vs naive rule':>14} {'idle days':>10}")
     for name, r in table.iterrows():
@@ -174,9 +151,9 @@ def main() -> None:
           f"P{PERCENTILES[0]} {lo:,.0f}   P{PERCENTILES[1]} {hi:,.0f}")
     print(f"  actual {TEST_YEAR} outcome {actual:,.0f} is at percentile "
           f"{100.0 * np.mean(profits < actual):.0f}")
-    plot_histogram(profits, actual, table.loc[PERFECT, "profit"],
-                   f"GB {TEST_YEAR}: LP on regression forecast, {N_YEARS} simulated price years",
-                   RESULTS / f"uncertainty_{TEST_YEAR}_histogram.png")
+    plot_profit_histogram(profits, actual, table.loc[PERFECT, "profit"],
+                          f"GB {TEST_YEAR}: LP on regression forecast, {N_YEARS} simulated price years",
+                          RESULTS / f"uncertainty_{TEST_YEAR}_histogram.png", TEST_YEAR, PERCENTILES)
 
 
 if __name__ == "__main__":

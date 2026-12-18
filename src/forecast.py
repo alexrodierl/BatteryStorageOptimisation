@@ -30,13 +30,12 @@ small error on two weeks a year and keeps the lags free of missing or repeated t
 """
 
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from battery_lp import RESULTS
-from data import GB_TZ, fetch_prices
+from data import EFA_DAY_OFFSET, GB_TZ, fetch_prices
+from plotting import RESULTS, plot_week
 
 TRAIN_YEAR = 2024          # fit for the operational forecasts used through all of TEST_YEAR
 TEST_YEAR = 2025
@@ -44,14 +43,19 @@ SPLIT_DATE = "2025-10-01"  # within-year check: fit Jan to Sep, test Oct to Dec
 WEEK = 7                  # days: lag of the naive forecast
 MINUTES_PER_DAY = 24 * 60
 WEEKDAYS = 7
+REFIT_WINDOW_DAYS = 365   # rolling refit (rolling_forecast): days of history in each monthly fit
 
 
 # ---------------------------------------------------------------------------
 # 1. Lagged prices that respect the information set
 # ---------------------------------------------------------------------------
-def local_dates(index: pd.DatetimeIndex, tz: str = GB_TZ) -> np.ndarray:
-    """Local calendar day (London time by default) of each UTC timestamp, as datetime64[D]."""
-    return index.tz_convert(tz).tz_localize(None).to_numpy().astype("datetime64[D]")
+def local_dates(index: pd.DatetimeIndex, tz: str = GB_TZ, efa: bool = False) -> np.ndarray:
+    """
+    Local calendar day (London time by default) of each UTC timestamp, as datetime64[D];
+    with efa=True the EFA day (23:00 to 23:00 local, named after the day it ends on).
+    """
+    local = index.tz_convert(tz).tz_localize(None)
+    return (local + EFA_DAY_OFFSET if efa else local).to_numpy().astype("datetime64[D]")
 
 
 def period_minutes(index: pd.DatetimeIndex) -> int:
@@ -139,6 +143,27 @@ class PriceRegression:
         return pd.Series(x.to_numpy() @ self.coef, index=prices.index, name="regression")
 
 
+def rolling_forecast(prices: pd.Series, y: int, horizon: int = 1, window_days: int = REFIT_WINDOW_DAYS,
+                     tz: str = GB_TZ) -> pd.Series:
+    """
+    The regression refitted at the start of each local month of year y on the
+    window_days days before it, and used for that month only.
+
+    A forecast for day D made `horizon` days ahead may use prices up to the end of day
+    D - horizon, so the fit for month M ends on day M - horizon (inclusive): its last
+    day is known for every day of M. Returns forecasts for the local days of year y.
+    """
+    parts = []
+    for month in pd.date_range(f"{y}-01-01", f"{y + 1}-01-01", freq="MS", inclusive="left"):
+        fit_end = month - pd.Timedelta(days=horizon - 1)          # exclusive
+        fit_start = fit_end - pd.Timedelta(days=window_days)
+        model = PriceRegression.fit(between(prices, f"{fit_start:%Y-%m-%d}", f"{fit_end:%Y-%m-%d}", tz),
+                                    horizon, tz)
+        next_month = month + pd.offsets.MonthBegin(1)
+        parts.append(between(model.predict(prices), f"{month:%Y-%m-%d}", f"{next_month:%Y-%m-%d}", tz))
+    return pd.concat(parts).rename("rolling regression")
+
+
 def mae(forecast: pd.Series, actual: pd.Series) -> float:
     """Mean absolute error over the timestamps where both are known."""
     both = forecast.notna() & actual.notna()
@@ -152,42 +177,20 @@ def rmse(forecast: pd.Series, actual: pd.Series) -> float:
     return float(np.sqrt(((forecast[both] - actual[both]) ** 2).mean()))
 
 
-def between(series: pd.Series, start: str, end: str, tz: str = GB_TZ) -> pd.Series:
-    """The part of a UTC-indexed series on local calendar days in [start, end)."""
-    days = local_dates(series.index, tz)
+def between(series: pd.Series, start: str, end: str, tz: str = GB_TZ, efa: bool = False) -> pd.Series:
+    """The part of a UTC-indexed series on local calendar days (or EFA days) in [start, end)."""
+    days = local_dates(series.index, tz, efa)
     return series[(days >= np.datetime64(start)) & (days < np.datetime64(end))]
 
 
-def year(series: pd.Series, y: int, tz: str = GB_TZ) -> pd.Series:
-    """The part of a UTC-indexed series that falls in local calendar year y."""
-    return between(series, f"{y}-01-01", f"{y + 1}-01-01", tz)
+def year(series: pd.Series, y: int, tz: str = GB_TZ, efa: bool = False) -> pd.Series:
+    """The part of a UTC-indexed series that falls in local calendar year y (or its EFA days)."""
+    return between(series, f"{y}-01-01", f"{y + 1}-01-01", tz, efa)
 
 
 # ---------------------------------------------------------------------------
 # 3. Report
 # ---------------------------------------------------------------------------
-def plot_week(actual: pd.Series, forecasts: dict[str, pd.Series], title: str, path: Path) -> None:
-    """One week of actual prices against both forecasts."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, ax = plt.subplots(figsize=(10, 4))
-    local = actual.index.tz_convert(GB_TZ)
-    ax.plot(local, actual, color="black", lw=1.5, label="actual")
-    for name, f in forecasts.items():
-        ax.plot(local, f.reindex(actual.index), lw=1, label=name)
-    ax.set_ylabel("price (GBP/MWh)")
-    ax.set_title(title, fontsize=10)
-    ax.legend(frameon=False, ncol=3)
-    fig.autofmt_xdate()
-    fig.tight_layout()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
-    print(f"Chart saved to {path}")
-
-
 def error_table(forecasts: dict[str, pd.Series], actual: pd.Series) -> pd.DataFrame:
     """MAE and RMSE (GBP/MWh) of each forecast against the actual prices."""
     return pd.DataFrame({name: {"mae": mae(f, actual), "rmse": rmse(f, actual)}
@@ -226,9 +229,19 @@ def main() -> None:
                  "regression, two days ahead": year(two_day.predict(prices), TEST_YEAR)}
     print_errors(f"Fitted on GB {TRAIN_YEAR}, tested on all of GB {TEST_YEAR}",
                  error_table(forecasts, actual))
+
     named = dict(zip(model.columns, model.coef))
     print(f"  day-ahead coefficients: yesterday {named['lag_h']:.3f}, last week "
           f"{named['lag_week']:.3f}, yesterday's mean {named['mean_day_h']:.3f}")
+
+    # 3. Refitted each month on the previous REFIT_WINDOW_DAYS days, against the fixed fit.
+    fixed = forecasts["regression, day ahead"]
+    rolling = rolling_forecast(prices, TEST_YEAR)
+    print(f"\nDay-ahead regression on GB {TEST_YEAR}: fitted once on {TRAIN_YEAR}, or refitted monthly "
+          f"on the last {REFIT_WINDOW_DAYS} days")
+    for name, f in (("fitted once", fixed), ("refitted monthly", rolling)):
+        print(f"  {name:<18} MAE {mae(f, actual):6.2f}   RMSE {rmse(f, actual):6.2f}   "
+              f"mean error (actual - forecast) {(actual - f.reindex(actual.index)).mean():+6.2f}")
 
     week = actual["2025-03-10":"2025-03-17"]
     plot_week(week, dict(list(forecasts.items())[:2]),
