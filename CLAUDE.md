@@ -21,8 +21,9 @@ config/
 docs/
   PLAN.md              research plan, stages and maths
   ARCHITECTURE.md      modules, data flow, key decisions
+  REPORT.md            the research write-up
 src/                   all model code
-data/                  cleaned price CSVs (cache written by src/data.py)
+data/                  cleaned price CSVs, GB and Spain (cache written by src/data.py)
 tests/                 pytest tests, one test file per module in src/
 results/               charts and outputs referenced from README or docs
 ```
@@ -41,6 +42,8 @@ python src/backtest.py                # every 2025 day, LP against the baseline,
 python src/forecast.py                # fit forecasts on 2024, MAE on 2025, results/
 python src/uncertainty.py             # forecast-then-optimise and Monte Carlo, results/
 python src/finance.py                 # NPV, IRR, payback, LCOS, P(NPV > 0), results/
+python src/sensitivity.py             # tornado chart and break-even capex and spread, results/
+python src/markets.py                 # GB against Spain, 2025, results/
 python src/price_summary.py           # statistics for a year of GB prices
 python -m pytest                      # run all tests
 ```

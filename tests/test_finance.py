@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 import battery_lp as m
+from battery import Battery
 from finance import (CONFIG_PATH, FinanceAssumptions, TradingYear, augmentation_costs, capacity_profile,
                      capex, cash_flows, irr, lcos, load_assumptions, npv, npv_distribution,
                      payback_years, trading_year)
@@ -35,7 +36,7 @@ def test_config_missing_an_entry_is_refused(tmp_path):
 
 def test_capex_adds_energy_and_power_parts():
     a = replace(SIMPLE, capex_energy=140.0, capex_power=120.0)
-    assert capex(a, power_mw=50.0, energy_mwh=100.0) == pytest.approx(140 * 100_000 + 120 * 50_000)
+    assert capex(a, Battery(50.0, 100.0)) == pytest.approx(140 * 100_000 + 120 * 50_000)
 
 
 def test_npv_of_a_known_annuity():
@@ -70,7 +71,7 @@ def test_payback(flows, expected):
 def test_capacity_fades_and_augmentation_restores_it():
     a = replace(SIMPLE, capacity_fade=0.1, augmentation_year=4, life=6)
     np.testing.assert_allclose(capacity_profile(a), [1.0, 0.9, 0.81, 1.0, 0.9, 0.81])
-    costs = augmentation_costs(replace(a, augmentation_cost=0.5), energy_mwh=100.0)
+    costs = augmentation_costs(replace(a, augmentation_cost=0.5), Battery(50.0, 100.0))
     lost = 1 - 0.9 ** 3                                     # faded over three years
     assert costs[3] == pytest.approx(lost * 100_000 * 100.0 * 0.5)
     assert costs.sum() == costs[3]
@@ -83,14 +84,14 @@ def test_no_augmentation_when_its_year_is_outside_the_life():
 
 
 def test_cash_flows_without_fade_or_costs():
-    flows = cash_flows(SIMPLE, 1_000_000.0, power_mw=50.0, energy_mwh=100.0)
+    flows = cash_flows(SIMPLE, 1_000_000.0, Battery(50.0, 100.0))
     assert flows[0] == -10_000_000.0
     np.testing.assert_allclose(flows[1:], 1_000_000.0)
 
 
 def test_cash_flows_accept_one_revenue_per_year():
     revenue = np.arange(1.0, 11.0)
-    flows = cash_flows(SIMPLE, revenue, energy_mwh=0.0)
+    flows = cash_flows(replace(SIMPLE, capex_energy=0.0), revenue)
     np.testing.assert_allclose(flows[1:], revenue)
 
 

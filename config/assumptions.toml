@@ -71,3 +71,11 @@ source = """GUESS within the range of UK hurdle rates for merchant electricity a
 reference is CEPA for DESNZ, 'Hurdle rate estimates for electricity sector technologies' (30 July 2025), \
 https://www.gov.uk/government/publications/hurdle-rate-estimates-for-electricity-sector-technologies ; \
 its storage figure was not checked."""
+
+[markets.eur_to_gbp]
+value = 0.85
+unit = "GBP per EUR"
+status = "guess"
+source = """GUESS: roughly the 2025 average exchange rate. One fixed rate converts Spanish \
+prices to GBP so the two markets can be compared; replace with the Bank of England \
+or ECB 2025 average."""

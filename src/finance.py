@@ -34,7 +34,8 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import brentq
 
-from battery_lp import DEGRADATION_COST, DT_GB, E_MAX, P_MAX, RESULTS, schedule_profit
+from battery import DEFAULT_BATTERY, Battery
+from battery_lp import DEGRADATION_COST, DT_GB, RESULTS, schedule_profit
 from data import fetch_prices
 from forecast import TEST_YEAR, TRAIN_YEAR, year
 from uncertainty import N_YEARS, PERFECT, plans, simulate_profits, value_of_information
@@ -99,9 +100,10 @@ def trading_year(prices: pd.Series, schedule: pd.DataFrame, dt: float = DT_GB) -
 # ---------------------------------------------------------------------------
 # Cash flows
 # ---------------------------------------------------------------------------
-def capex(a: FinanceAssumptions, power_mw: float = P_MAX, energy_mwh: float = E_MAX) -> float:
+def capex(a: FinanceAssumptions, battery: Battery = DEFAULT_BATTERY) -> float:
     """Up-front cost, GBP: energy part plus power part."""
-    return a.capex_energy * energy_mwh * KWH_PER_MWH + a.capex_power * power_mw * KW_PER_MW
+    return (a.capex_energy * battery.energy_mwh * KWH_PER_MWH
+            + a.capex_power * battery.power_mw * KW_PER_MW)
 
 
 def capacity_profile(a: FinanceAssumptions) -> np.ndarray:
@@ -113,25 +115,25 @@ def capacity_profile(a: FinanceAssumptions) -> np.ndarray:
     return (1.0 - a.capacity_fade) ** years_since_new
 
 
-def augmentation_costs(a: FinanceAssumptions, energy_mwh: float = E_MAX) -> np.ndarray:
+def augmentation_costs(a: FinanceAssumptions, battery: Battery = DEFAULT_BATTERY) -> np.ndarray:
     """GBP spent in each of years 1..life restoring faded capacity."""
     costs = np.zeros(a.life)
     if 1 <= a.augmentation_year <= a.life:
         y = a.augmentation_year - 1
         lost = 1.0 - (1.0 - a.capacity_fade) ** y              # share faded by then
-        costs[y] = lost * energy_mwh * KWH_PER_MWH * a.capex_energy * a.augmentation_cost
+        costs[y] = lost * battery.energy_mwh * KWH_PER_MWH * a.capex_energy * a.augmentation_cost
     return costs
 
 
 def cash_flows(a: FinanceAssumptions, net_revenue: float | np.ndarray,
-               power_mw: float = P_MAX, energy_mwh: float = E_MAX) -> np.ndarray:
+               battery: Battery = DEFAULT_BATTERY) -> np.ndarray:
     """
     Cash flow in years 0..life. net_revenue is the year-1 net trading revenue of a new
     battery: one number for every year, or an array of `life` numbers (one per year).
     """
     revenue = np.broadcast_to(np.asarray(net_revenue, dtype=float), (a.life,))
-    k = capex(a, power_mw, energy_mwh)
-    operating = revenue * capacity_profile(a) - a.fixed_om * k - augmentation_costs(a, energy_mwh)
+    k = capex(a, battery)
+    operating = revenue * capacity_profile(a) - a.fixed_om * k - augmentation_costs(a, battery)
     return np.concatenate([[-k], operating])
 
 
@@ -164,24 +166,23 @@ def payback_years(flows: np.ndarray) -> float:
     return float(y - 1 + -cumulative[y - 1] / flows[y])      # part-way through year y
 
 
-def lcos(a: FinanceAssumptions, trading: TradingYear, power_mw: float = P_MAX,
-         energy_mwh: float = E_MAX) -> float:
+def lcos(a: FinanceAssumptions, trading: TradingYear, battery: Battery = DEFAULT_BATTERY) -> float:
     """Levelised cost of storage, GBP per MWh discharged (charging energy counted as a cost)."""
-    k = capex(a, power_mw, energy_mwh)
+    k = capex(a, battery)
     capacity = capacity_profile(a)
     pv = discount_factors(a.discount_rate, a.life)[1:]
-    costs = a.fixed_om * k + augmentation_costs(a, energy_mwh) + trading.purchases * capacity
+    costs = a.fixed_om * k + augmentation_costs(a, battery) + trading.purchases * capacity
     energy = trading.discharged_mwh * capacity
     return float((k + np.dot(costs, pv)) / np.dot(energy, pv))
 
 
-def evaluate(a: FinanceAssumptions, trading: TradingYear, power_mw: float = P_MAX,
-             energy_mwh: float = E_MAX) -> dict[str, float]:
+def evaluate(a: FinanceAssumptions, trading: TradingYear,
+             battery: Battery = DEFAULT_BATTERY) -> dict[str, float]:
     """NPV, IRR, payback and LCOS for one year of trading repeated over the life."""
-    flows = cash_flows(a, trading.net_revenue, power_mw, energy_mwh)
-    return {"capex": capex(a, power_mw, energy_mwh), "net_revenue": trading.net_revenue,
+    flows = cash_flows(a, trading.net_revenue, battery)
+    return {"capex": capex(a, battery), "net_revenue": trading.net_revenue,
             "npv": npv(a.discount_rate, flows), "irr": irr(flows),
-            "payback_years": payback_years(flows), "lcos": lcos(a, trading, power_mw, energy_mwh),
+            "payback_years": payback_years(flows), "lcos": lcos(a, trading, battery),
             "average_sale_price": trading.sales / trading.discharged_mwh}
 
 
@@ -234,9 +235,10 @@ def main() -> None:
     forecasts = plans(history)
     _, schedules = value_of_information(prices, forecasts)
 
-    print(f"\nGB {P_MAX:.0f} MW / {E_MAX:.0f} MWh, {a.life}-year life, real discount rate "
+    b = DEFAULT_BATTERY
+    print(f"\nGB {b.power_mw:.0f} MW / {b.energy_mwh:.0f} MWh, {a.life}-year life, real discount rate "
           f"{a.discount_rate:.0%}, capex {capex(a) / 1e6:.1f}m GBP "
-          f"({capex(a) / (P_MAX * KW_PER_MW):.0f} GBP/kW)")
+          f"({capex(a) / (b.power_mw * KW_PER_MW):.0f} GBP/kW)")
     print(f"  {'revenue from':<22} {'net revenue':>12} {'NPV':>12} {'IRR':>7} {'payback':>8} "
           f"{'LCOS':>7} {'avg sale':>9}")
     results = {}
