@@ -151,6 +151,7 @@ def year(series: pd.Series, y: int) -> pd.Series:
 # 3. Report
 # ---------------------------------------------------------------------------
 def plot_week(actual: pd.Series, forecasts: dict[str, pd.Series], title: str, path: Path) -> None:
+    """One week of actual prices against both forecasts."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -178,6 +179,7 @@ def error_table(forecasts: dict[str, pd.Series], actual: pd.Series) -> pd.DataFr
 
 
 def print_errors(title: str, table: pd.DataFrame) -> None:
+    """Print an error table with a heading."""
     print(f"\n{title}")
     print(f"  {'forecast':<30} {'MAE':>7} {'RMSE':>7}   (GBP/MWh)")
     for name, r in table.iterrows():
@@ -185,6 +187,7 @@ def print_errors(title: str, table: pd.DataFrame) -> None:
 
 
 def main() -> None:
+    """Fit both forecasts, print MAE and RMSE for both test splits, save the chart."""
     prices = fetch_prices(f"{TRAIN_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
     naive = naive_forecast(prices)
 

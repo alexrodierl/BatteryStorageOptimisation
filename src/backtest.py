@@ -40,7 +40,7 @@ from battery import DEFAULT_BATTERY, Battery
 from battery_lp import (DEGRADATION_COST, DT_GB, RESULTS, naive_schedule, optimise, schedule_profit,
                         stored_energy_value)
 from data import GB_TZ, by_day, fetch_prices
-from forecast import PriceRegression, year
+from forecast import TEST_YEAR, PriceRegression, year
 from price_summary import profitable_days
 
 SOC_START = 0.0                            # MWh at 00:00 on 1 January
@@ -186,6 +186,7 @@ def equivalent_cycles(discharged_mwh: float, battery: Battery = DEFAULT_BATTERY)
 # Charts
 # ---------------------------------------------------------------------------
 def plot_monthly(daily: pd.DataFrame, title: str, path: Path) -> None:
+    """Bar chart of LP and naive profit by month."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -203,6 +204,7 @@ def plot_monthly(daily: pd.DataFrame, title: str, path: Path) -> None:
 
 
 def plot_degradation_sweep(totals: pd.DataFrame, title: str, path: Path) -> None:
+    """LP and naive annual profit against the wear charge."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -254,7 +256,8 @@ def end_of_day_comparison(history: pd.Series, y: int) -> pd.DataFrame:
 
 
 def main() -> None:
-    y = int(sys.argv[1]) if len(sys.argv) > 1 else 2025
+    """Run the year backtest, the wear sweep and the midnight-value comparison; print and save."""
+    y = int(sys.argv[1]) if len(sys.argv) > 1 else TEST_YEAR
     history = fetch_prices(f"{y - 1}-01-01", f"{y + 1}-01-01")
     prices = year(history, y)
     costs = sorted(set(DEG_COST_SWEEP) | {DEGRADATION_COST})

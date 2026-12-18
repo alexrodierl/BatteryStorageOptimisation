@@ -17,26 +17,22 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
+from matplotlib.figure import Figure     # no pyplot: no global state or window
 from scipy.optimize import linprog
 
 from battery import DEFAULT_BATTERY, Battery
+from config import load_section
 from data import fetch_prices, prices_for_day
 
 # ---------------------------------------------------------------------------
-# 1. Battery parameters: see battery.py. These names are the reference design,
-#    kept for the command line and as defaults; models take a `battery` argument.
+# 1. Parameters. The battery is a `Battery` (battery.py) passed to every model;
+#    the reference design and the wear charge are read from config/assumptions.toml.
 # ---------------------------------------------------------------------------
-E_MAX = DEFAULT_BATTERY.energy_mwh     # energy capacity, MWh
-P_MAX = DEFAULT_BATTERY.power_mw       # max charge / discharge power, MW
-ETA_RT = DEFAULT_BATTERY.eta_rt        # round-trip efficiency
-ETA_C = DEFAULT_BATTERY.eta_c          # charging efficiency
-ETA_D = DEFAULT_BATTERY.eta_d          # discharging efficiency
-SOC_0 = DEFAULT_BATTERY.soc_0          # MWh: a self-contained day starts and ends here
 DT = 1.0             # default period length, hours: 1 for the sample day.
                      # Real GB data uses 0.5 (half-hours); Spain is 0.25 since Oct 2025.
 DT_GB = 0.5
-DEGRADATION_COST = 10.0   # GBP per MWh discharged (grid side): wear on the cells. Assumed, not
-                          # sourced; backtest.py sweeps 0 to 20. Find a published figure (Stage 6).
+DEGRADATION_COST = load_section("dispatch", ["degradation_cost"])["degradation_cost"]
+                          # GBP per MWh discharged (grid side): wear on the cells
 
 RESULTS = Path(__file__).resolve().parent.parent / "results"
 
@@ -242,7 +238,7 @@ def report(prices: np.ndarray, dt: float, label: str, chart_path: Path) -> float
     c, d, s, profit = optimise(prices, dt)
 
     print(f"\n=== {label} ===")
-    print(f"Battery: {P_MAX:.0f} MW / {E_MAX:.0f} MWh, round-trip efficiency {ETA_RT:.0%}, "
+    print(f"Battery: {DEFAULT_BATTERY.power_mw:.0f} MW / {DEFAULT_BATTERY.energy_mwh:.0f} MWh, round-trip efficiency {DEFAULT_BATTERY.eta_rt:.0%}, "
           f"{len(prices)} periods of {dt * 60:.0f} min")
     print(f"{'t':>3} {'price':>7} {'charge':>7} {'disch':>7} {'SoC':>7}")
     for t in range(len(prices)):
@@ -262,27 +258,30 @@ def report(prices: np.ndarray, dt: float, label: str, chart_path: Path) -> float
     return profit
 
 
-def plot_schedule(prices: np.ndarray, c: np.ndarray, d: np.ndarray, s: np.ndarray,
-                  dt: float, title: str, path: Path) -> None:
-    import matplotlib
-    matplotlib.use("Agg")                        # write files; no window needed
-    import matplotlib.pyplot as plt
-
+def schedule_figure(prices: np.ndarray, c: np.ndarray, d: np.ndarray, s: np.ndarray, dt: float,
+                    title: str, soc_start: float = DEFAULT_BATTERY.soc_0) -> Figure:
+    """Prices, net discharge and state of charge for one day (a matplotlib Figure)."""
     hrs = np.arange(len(prices)) * dt
     edges = np.arange(len(prices) + 1) * dt
-    fig, ax1 = plt.subplots(figsize=(9, 4))
+    fig = Figure(figsize=(9, 4))
+    ax1 = fig.subplots()
     ax1.stairs(prices, edges, baseline=None, color="black", label="price")
     ax1.set_xlabel("hours elapsed since local midnight"); ax1.set_ylabel("price per MWh")
     ax2 = ax1.twinx()
     ax2.bar(hrs, d - c, width=dt, align="edge", alpha=0.4, label="net discharge (MW)")
-    ax2.plot(edges, np.concatenate([[SOC_0], s]), color="tab:green", label="state of charge (MWh)")
+    ax2.plot(edges, np.concatenate([[soc_start], s]), color="tab:green", label="state of charge (MWh)")
     ax2.set_ylabel("MW  /  MWh")
     ax1.set_title(title, fontsize=10)
     fig.legend(loc="upper center", ncol=3, frameon=False)
     fig.tight_layout(rect=(0, 0, 1, 0.9))
+    return fig
+
+
+def plot_schedule(prices: np.ndarray, c: np.ndarray, d: np.ndarray, s: np.ndarray,
+                  dt: float, title: str, path: Path) -> None:
+    """Save `schedule_figure` for the reference battery to `path`."""
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
+    schedule_figure(prices, c, d, s, dt, title).savefig(path, dpi=150)
     print(f"Chart saved to {path}")
 
 
@@ -294,6 +293,7 @@ def gb_day(date: str) -> np.ndarray:
 
 
 def main() -> None:
+    """Command line: the sample day, a price file, one GB date or the five sample days."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("csv", nargs="?", help="file with one price per line (hourly)")
     ap.add_argument("--date", help="optimise one GB day from Elexon data, e.g. 2025-06-21")

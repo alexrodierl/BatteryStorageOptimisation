@@ -3,20 +3,23 @@ The physical battery: power, energy and efficiency in one value passed to every 
 
 Replaces the module-level constants that fixed one design (debt item 1), so that the
 sensitivity analysis can compare designs (1, 2 and 4 hours; 85 to 95 % efficient) in
-one run. DEFAULT_BATTERY is the project's reference design, a typical GB "50 MW /
-100 MWh" 2-hour lithium-ion battery.
+one run. DEFAULT_BATTERY is the project's reference design, read from [battery] in
+config/assumptions.toml (50 MW / 100 MWh, a 2-hour lithium-ion battery).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 import numpy as np
+
+from config import load_section
 
 
 @dataclass(frozen=True)
 class Battery:
-    power_mw: float = 50.0       # max charge and discharge power, MW
-    energy_mwh: float = 100.0    # usable energy capacity, MWh
-    eta_rt: float = 0.90         # round-trip efficiency (energy out / energy in)
+    """A battery design. Losses are split equally between charging and discharging."""
+    power_mw: float      # max charge and discharge power, MW
+    energy_mwh: float    # usable energy capacity, MWh
+    eta_rt: float        # round-trip efficiency (energy out / energy in)
 
     def __post_init__(self) -> None:
         if self.power_mw <= 0 or self.energy_mwh <= 0:
@@ -45,4 +48,4 @@ class Battery:
         return self.energy_mwh / self.power_mw
 
 
-DEFAULT_BATTERY = Battery()
+DEFAULT_BATTERY = Battery(**load_section("battery", (f.name for f in fields(Battery))))

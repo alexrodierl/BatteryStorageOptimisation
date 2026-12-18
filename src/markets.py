@@ -15,7 +15,6 @@ fitted to GB half-hours and is not used for Spain.
 Writes results/markets_2025.png.
 """
 
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,16 +24,19 @@ import pandas as pd
 from backtest import daily_summary, equivalent_cycles, schedule_year, uplift_pct
 from battery import DEFAULT_BATTERY
 from battery_lp import DT_GB, RESULTS
+from config import CONFIG_PATH, load_section
 from data import ES_TZ, GB_TZ, fetch_prices, fetch_prices_es
-from finance import CONFIG_PATH, capex, evaluate, load_assumptions, trading_year
+from finance import capex, evaluate, load_assumptions, trading_year
+from forecast import TEST_YEAR
 from price_summary import daily_spread
 
-YEAR = 2025
+YEAR = TEST_YEAR
 DT_ES = 0.25           # hours: Spain's grid in data.py
 
 
 @dataclass(frozen=True)
 class Market:
+    """One market's prices with the period length and time zone needed to trade them."""
     name: str
     prices: pd.Series  # GBP/MWh, UTC index
     dt: float          # hours per period
@@ -42,11 +44,12 @@ class Market:
 
 
 def eur_to_gbp(path: Path = CONFIG_PATH) -> float:
-    with open(path, "rb") as f:
-        return float(tomllib.load(f)["markets"]["eur_to_gbp"]["value"])
+    """The assumed GBP per EUR rate from the config."""
+    return float(load_section("markets", ["eur_to_gbp"], path)["eur_to_gbp"])
 
 
 def markets(y: int = YEAR) -> list[Market]:
+    """GB and Spain prices for one year, both in GBP/MWh."""
     start, end = f"{y}-01-01", f"{y + 1}-01-01"
     gb = fetch_prices(pd.Timestamp(start, tz=GB_TZ), pd.Timestamp(end, tz=GB_TZ))
     es = fetch_prices_es(start, end) * eur_to_gbp()
@@ -79,6 +82,7 @@ def hourly_shape(market: Market) -> pd.Series:
 
 
 def plot_markets(results: dict[str, dict], shapes: dict[str, pd.Series], path: Path) -> None:
+    """Average daily price shape and monthly LP profit for each market."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -106,6 +110,7 @@ def plot_markets(results: dict[str, dict], shapes: dict[str, pd.Series], path: P
 
 
 def main() -> None:
+    """Compare GB and Spain; print the table and save the chart."""
     a = load_assumptions()
     ms = markets()
     results = {m.name: compare(m) for m in ms}

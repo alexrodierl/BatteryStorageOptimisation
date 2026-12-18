@@ -121,6 +121,7 @@ def simulate_profits(plan: pd.Series, schedule: pd.DataFrame, errors: pd.Series,
 
 def plot_histogram(profits: np.ndarray, actual: float, perfect: float, title: str,
                    path: Path) -> None:
+    """Histogram of simulated annual profit, with the actual and perfect-foresight values."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -131,7 +132,7 @@ def plot_histogram(profits: np.ndarray, actual: float, perfect: float, title: st
     ax.axvline(profits.mean() / 1e6, color="black", label=f"mean {profits.mean() / 1e6:.3f}m")
     for v in (lo, hi):
         ax.axvline(v / 1e6, color="black", ls="--", lw=1)
-    ax.axvline(actual / 1e6, color="tab:red", label=f"actual 2025 {actual / 1e6:.3f}m")
+    ax.axvline(actual / 1e6, color="tab:red", label=f"actual {TEST_YEAR} {actual / 1e6:.3f}m")
     ax.axvline(perfect / 1e6, color="tab:green", label=f"perfect foresight {perfect / 1e6:.3f}m")
     ax.set_xlabel("annual profit after degradation (GBP million)")
     ax.set_ylabel("simulated years")
@@ -147,6 +148,7 @@ def plot_histogram(profits: np.ndarray, actual: float, perfect: float, title: st
 
 # ---------------------------------------------------------------------------
 def main() -> None:
+    """Value of perfect information and the Monte Carlo; print and save."""
     history = fetch_prices(f"{TRAIN_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
     prices = year(history, TEST_YEAR)
     forecasts = plans(history)

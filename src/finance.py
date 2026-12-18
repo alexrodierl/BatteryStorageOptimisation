@@ -26,8 +26,7 @@ Measures:
              compare it with the average price the battery sells at.
 """
 
-import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 
 import numpy as np
@@ -36,11 +35,11 @@ from scipy.optimize import brentq
 
 from battery import DEFAULT_BATTERY, Battery
 from battery_lp import DEGRADATION_COST, DT_GB, RESULTS, schedule_profit
+from config import CONFIG_PATH, load_section
 from data import fetch_prices
 from forecast import TEST_YEAR, TRAIN_YEAR, year
 from uncertainty import N_YEARS, PERFECT, plans, simulate_profits, value_of_information
 
-CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "assumptions.toml"
 KW_PER_MW = 1000.0
 KWH_PER_MWH = 1000.0
 IRR_BRACKET = (-0.99, 1.0)     # search range for the IRR, per year
@@ -62,14 +61,8 @@ class FinanceAssumptions:
 
 
 def load_assumptions(path: Path = CONFIG_PATH) -> FinanceAssumptions:
-    """Read the [finance] values from the TOML config (sources stay in the file)."""
-    with open(path, "rb") as f:
-        section = tomllib.load(f)["finance"]
-    values = {name: entry["value"] for name, entry in section.items()}
-    missing = set(FinanceAssumptions.__dataclass_fields__) - set(values)
-    if missing:
-        raise ValueError(f"{path} lacks finance entries: {sorted(missing)}")
-    return FinanceAssumptions(**{k: values[k] for k in FinanceAssumptions.__dataclass_fields__})
+    """Read the [finance] values from the config (units and sources stay in the file)."""
+    return FinanceAssumptions(**load_section("finance", (f.name for f in fields(FinanceAssumptions)), path))
 
 
 @dataclass(frozen=True)
@@ -176,13 +169,19 @@ def lcos(a: FinanceAssumptions, trading: TradingYear, battery: Battery = DEFAULT
     return float((k + np.dot(costs, pv)) / np.dot(energy, pv))
 
 
+def returns(a: FinanceAssumptions, net_revenue: float,
+            battery: Battery = DEFAULT_BATTERY) -> dict[str, float]:
+    """Capex, NPV, IRR and payback for one year's net revenue repeated over the life."""
+    flows = cash_flows(a, net_revenue, battery)
+    return {"capex": capex(a, battery), "net_revenue": net_revenue,
+            "npv": npv(a.discount_rate, flows), "irr": irr(flows),
+            "payback_years": payback_years(flows)}
+
+
 def evaluate(a: FinanceAssumptions, trading: TradingYear,
              battery: Battery = DEFAULT_BATTERY) -> dict[str, float]:
-    """NPV, IRR, payback and LCOS for one year of trading repeated over the life."""
-    flows = cash_flows(a, trading.net_revenue, battery)
-    return {"capex": capex(a, battery), "net_revenue": trading.net_revenue,
-            "npv": npv(a.discount_rate, flows), "irr": irr(flows),
-            "payback_years": payback_years(flows), "lcos": lcos(a, trading, battery),
+    """`returns` plus LCOS and the average sale price, from a full year of trading."""
+    return {**returns(a, trading.net_revenue, battery), "lcos": lcos(a, trading, battery),
             "average_sale_price": trading.sales / trading.discharged_mwh}
 
 
@@ -208,6 +207,7 @@ def npv_distribution(a: FinanceAssumptions, annual_revenues: np.ndarray, persist
 
 
 def plot_npv_histogram(npvs: dict[str, np.ndarray], title: str, path: Path) -> None:
+    """Overlaid NPV histograms, one per view of revenue risk, with NPV = 0 marked."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -229,6 +229,7 @@ def plot_npv_histogram(npvs: dict[str, np.ndarray], title: str, path: Path) -> N
 
 
 def main() -> None:
+    """Print the investment case for each revenue strategy and P(NPV > 0); save the histogram."""
     a = load_assumptions()
     history = fetch_prices(f"{TRAIN_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
     prices = year(history, TEST_YEAR)
