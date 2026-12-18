@@ -33,7 +33,7 @@ from battery_lp import DEGRADATION_COST, RESULTS
 from data import fetch_dc_prices, fetch_prices
 from finance import (FinanceAssumptions, TradingYear, capex, cash_flows, load_assumptions, npv,
                      trading_year)
-from forecast import TEST_YEAR, TRAIN_YEAR, lagged, local_dates, year
+from forecast import TEST_YEAR, lagged, local_dates, year
 from price_summary import daily_spread
 from uncertainty import plans
 
@@ -45,7 +45,7 @@ WEAR_RANGE = (5.0, 30.0)                 # LP wear charge, GBP/MWh discharged (3
 DURATIONS_H = (1.0, 4.0)                 # hours at the base power
 VOLATILITY_RANGE = (0.75, 1.25)          # x every daily spread
 VOLATILITY_GRID = (0.75, 1.0, 1.5, 2.0, 2.5, 3.0)
-VOLATILITY_SEARCH = (1.0, 6.0)           # bracket for the break-even spread factor
+VOLATILITY_SEARCH = (0.25, 6.0)          # bracket for the break-even spread factor
 
 
 @dataclass(frozen=True)
@@ -53,9 +53,10 @@ class Scenario:
     """
     Everything that changes the battery's schedule (and so its revenue).
 
-    reserve_factor scales TEST_YEAR's Dynamic Containment prices: 0 is arbitrage only
-    (the Stage 5 to 7 case), 1 stacks DC at 2025 prices, 0.5 at half of them.
+    reserve_factor scales the year's Dynamic Containment prices: 0 is arbitrage only
+    (the Stage 5 to 7 case), 1 stacks DC at that year's prices, 0.5 at half of them.
     headroom=False drops the reserve's state-of-charge rows (an upper bound; see Reserve).
+    year is the traded year; the forecast is fitted on the year before it.
     """
     battery: Battery = DEFAULT_BATTERY
     deg_cost: float = DEGRADATION_COST
@@ -63,6 +64,7 @@ class Scenario:
     strategy: str = "forecast"
     reserve_factor: float = 0.0
     headroom: bool = True
+    year: int = TEST_YEAR
 
 
 def scale_volatility(prices: pd.Series, factor: float) -> pd.Series:
@@ -73,15 +75,15 @@ def scale_volatility(prices: pd.Series, factor: float) -> pd.Series:
 
 
 @lru_cache(maxsize=None)
-def price_history() -> pd.Series:
-    """TRAIN_YEAR and TEST_YEAR GB prices, read once (from the cache in data/)."""
-    return fetch_prices(f"{TRAIN_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01")
+def price_history(test_year: int = TEST_YEAR) -> pd.Series:
+    """GB prices for test_year and the year before it (to fit the forecast), read once (cache in data/)."""
+    return fetch_prices(f"{test_year - 1}-01-01", f"{test_year + 1}-01-01")
 
 
 @lru_cache(maxsize=None)
-def reserve_history() -> pd.DataFrame:
-    """TEST_YEAR Dynamic Containment prices on the half-hour grid of its EFA days (cache in data/)."""
-    return fetch_dc_prices(f"{TEST_YEAR}-01-01", f"{TEST_YEAR + 1}-01-01", efa=True)
+def reserve_history(test_year: int = TEST_YEAR) -> pd.DataFrame:
+    """test_year Dynamic Containment prices on the half-hour grid of its EFA days (cache in data/)."""
+    return fetch_dc_prices(f"{test_year}-01-01", f"{test_year + 1}-01-01", efa=True)
 
 
 def reserve_plan(reserve: pd.DataFrame, strategy: str) -> pd.DataFrame:
@@ -98,20 +100,22 @@ def reserve_plan(reserve: pd.DataFrame, strategy: str) -> pd.DataFrame:
 
 def annual_trading(scenario: Scenario, history: pd.Series | None = None) -> TradingYear:
     """
-    TEST_YEAR trading under a scenario, settled at the real prices. With the "forecast"
-    strategy the regression is refitted on the scaled TRAIN_YEAR prices and the LP plans
+    Trading in scenario.year, settled at the real prices. With the "forecast" strategy
+    the regression is refitted on the scaled prices of the year before and the LP plans
     on it; "perfect foresight" plans on the real prices. With reserve_factor > 0 the LP
     also stacks Dynamic Containment (prices scaled by the factor; see reserve_plan()).
     """
     if scenario.strategy not in STRATEGIES:
         raise ValueError(f"unknown strategy {scenario.strategy!r}")
-    history = scale_volatility(price_history() if history is None else history, scenario.volatility)
+    y = scenario.year
+    history = scale_volatility(price_history(y) if history is None else history, scenario.volatility)
     stacked = scenario.reserve_factor > 0         # stacking runs on EFA days (23:00 to 23:00)
-    prices = year(history, TEST_YEAR, efa=stacked)
-    plan = plans(history, efa=stacked)["regression forecast"] if scenario.strategy == "forecast" else None
+    prices = year(history, y, efa=stacked)
+    plan = (plans(history, efa=stacked, test_year=y)["regression forecast"]
+            if scenario.strategy == "forecast" else None)
     reserve = offer = None
     if scenario.reserve_factor > 0:
-        dc = reserve_history()
+        dc = reserve_history(y)
         reserve = dc.assign(low=dc["low"] * scenario.reserve_factor,
                             high=dc["high"] * scenario.reserve_factor)
         offer = reserve_plan(reserve, scenario.strategy)
@@ -122,7 +126,7 @@ def annual_trading(scenario: Scenario, history: pd.Series | None = None) -> Trad
 
 
 def annual_net_revenue(scenario: Scenario, history: pd.Series | None = None) -> float:
-    """TEST_YEAR net revenue (arbitrage sales - purchases, plus any reserve payments), GBP."""
+    """Net revenue in scenario.year (arbitrage sales - purchases, plus any reserve payments), GBP."""
     return annual_trading(scenario, history).net_revenue
 
 
@@ -178,11 +182,16 @@ def break_even_capex(a: FinanceAssumptions, scenario: Scenario = Scenario()) -> 
     return scale * capex(a, scenario.battery) / (scenario.battery.power_mw * 1000.0)
 
 
-def break_even_volatility(a: FinanceAssumptions, strategy: str = "forecast") -> float:
-    """Spread factor f* at which NPV = 0; NaN if NPV is already positive or never turns."""
+def break_even_volatility(a: FinanceAssumptions, scenario: Scenario = Scenario()) -> float:
+    """
+    Spread factor f* at which the scenario's NPV = 0 (spreads scaled, DC prices not).
+    Searched above 1 if NPV < 0 at the year's own spreads, below 1 if not; NaN if NPV
+    does not change sign inside VOLATILITY_SEARCH.
+    """
     def at(f: float) -> float:
-        return project_npv(a, Scenario(volatility=f, strategy=strategy))
+        return project_npv(a, replace(scenario, volatility=f))
     lo, hi = VOLATILITY_SEARCH
+    lo, hi = (1.0, hi) if at(1.0) < 0 else (lo, 1.0)
     if at(lo) >= 0 or at(hi) < 0:
         return float("nan")
     return float(brentq(at, lo, hi, xtol=1e-3))
@@ -267,7 +276,7 @@ def main() -> None:
             rows.append({"strategy": strategy, "volatility": f, "average_daily_spread": f * spread,
                          "net_revenue": _revenue(s), "npv": project_npv(a, s),
                          "break_even_capex": break_even_capex(a, s)})
-        f_star = break_even_volatility(a, strategy)
+        f_star = break_even_volatility(a, Scenario(strategy=strategy))
         print(f"  {strategy:<18} break-even capex at {TEST_YEAR} spreads "
               f"{break_even_capex(a, Scenario(strategy=strategy)):>6.0f} GBP/kW (base {base_kw:.0f});  "
               f"break-even average daily spread {f_star * spread:>6.1f} GBP/MWh (x{f_star:.2f})")

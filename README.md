@@ -54,13 +54,14 @@ The rebuild empties `results/` and reproduces the committed files exactly (check
 ```bash
 python src/battery_lp.py --date 2025-06-21   # schedule one real GB day
 python src/backtest.py                       # every 2025 day, LP against the baseline
+python src/backtest.py 2024                  # the same for 2024
 python src/forecast.py                       # forecast errors (MAE, RMSE)
 python src/uncertainty.py                    # forecast-then-optimise and Monte Carlo
 python src/finance.py                        # NPV, IRR, payback, LCOS, P(NPV > 0)
 python src/sensitivity.py                    # tornado chart and break-evens
 python src/markets.py                        # GB against Spain
 python src/stacking.py                       # arbitrage plus Dynamic Containment
-python src/robustness.py                     # NPV at 2024 to 2025 price levels
+python src/robustness.py                     # 2024 against 2025; NPV at 2024 to 2025 price levels
 python src/rebuild.py                        # every result and chart, in order
 ```
 

@@ -43,13 +43,14 @@ python src/battery_lp.py prices.csv   # run on a price file (one price per line)
 python src/battery_lp.py --date 2025-06-21   # run on one real GB day
 python src/battery_lp.py --sample-days       # five chosen 2025 days, charts in results/
 python src/backtest.py                # every 2025 day, LP against the baseline, results/
+python src/backtest.py 2024           # the same for every 2024 day
 python src/forecast.py                # fit forecasts on 2024, MAE on 2025, results/
 python src/uncertainty.py             # forecast-then-optimise and Monte Carlo, results/
 python src/finance.py                 # NPV, IRR, payback, LCOS, P(NPV > 0), results/
 python src/sensitivity.py             # tornado chart and break-even capex and spread, results/
 python src/markets.py                 # GB against Spain, 2025, perfect foresight and forecast, results/
 python src/stacking.py                # arbitrage plus Dynamic Containment, revenue by source, NPV, results/
-python src/robustness.py              # P(NPV > 0) at 2024 to 2025 price levels, arbitrage only and stacked, results/
+python src/robustness.py              # 2024 against 2025, and P(NPV > 0) at 2024 to 2025 price levels, results/
 python src/price_summary.py           # statistics for a year of GB prices
 python src/rebuild.py                 # empty results/ and rebuild every result and chart (about 1 minute)
 streamlit run app/dashboard.py        # interactive dashboard in the browser

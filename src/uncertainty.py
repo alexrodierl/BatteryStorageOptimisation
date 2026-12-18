@@ -43,17 +43,18 @@ REFITTED = "regression, refitted"   # forecast.rolling_forecast: reported for co
 # ---------------------------------------------------------------------------
 # 1. Forecast-then-optimise against perfect foresight
 # ---------------------------------------------------------------------------
-def plans(history: pd.Series, tz: str = GB_TZ, efa: bool = False) -> dict[str, pd.Series]:
+def plans(history: pd.Series, tz: str = GB_TZ, efa: bool = False,
+          test_year: int = TEST_YEAR) -> dict[str, pd.Series]:
     """
-    The forecasts the LP plans each TEST_YEAR day on, fitted on TRAIN_YEAR, with days
-    in time zone `tz` (EFA days with efa=True, for stacking). The regression falls back
-    to the naive forecast where one of its lags is missing. Every value is known a day
-    ahead: the regression coefficients were fitted before TEST_YEAR.
+    The forecasts the LP plans each test_year day on, fitted on the year before, with
+    days in time zone `tz` (EFA days with efa=True, for stacking). The regression falls
+    back to the naive forecast where one of its lags is missing. Every value is known a
+    day ahead: the regression coefficients were fitted before test_year.
     """
     naive = naive_forecast(history, tz)
-    regression = PriceRegression.fit(year(history, TRAIN_YEAR, tz), horizon=1, tz=tz).predict(history)
-    return {"regression forecast": year(regression.fillna(naive), TEST_YEAR, tz, efa),
-            "naive forecast": year(naive, TEST_YEAR, tz, efa)}
+    regression = PriceRegression.fit(year(history, test_year - 1, tz), horizon=1, tz=tz).predict(history)
+    return {"regression forecast": year(regression.fillna(naive), test_year, tz, efa),
+            "naive forecast": year(naive, test_year, tz, efa)}
 
 
 def value_of_information(prices: pd.Series, forecasts: dict[str, pd.Series],

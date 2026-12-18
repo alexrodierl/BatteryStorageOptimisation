@@ -1,9 +1,9 @@
 """
-Stage 10: does the investment case survive a different price level?
+Stage 10: does the investment case survive a different price level or another year?
 
-Run:  python src/robustness.py     (GB 2025 trading, price levels from 2024 and 2025)
+Run:  python src/robustness.py     (GB 2024 and 2025)
 
-Price-level Monte Carlo. The Stage 5 Monte Carlo resamples forecast errors around
+1. Price-level Monte Carlo. The Stage 5 Monte Carlo resamples forecast errors around
 2025's prices, so every simulated year has 2025's price level. Here each simulated
 year instead takes a whole year of history: a window of LEVEL_WINDOW_DAYS consecutive
 days from 2024 to 2025. Its level factors are
@@ -21,7 +21,13 @@ year an independent window, or one window for the whole life.
 
 Two years of history limit this: no window can be more extreme than 2024 or 2025.
 
-Writes results/level_npv_2025.png.
+2. Another year. Every case (arbitrage only and stacked, perfect foresight and the
+   forecast fitted on the year before) is run on 2024 as well as 2025, each with its
+   own prices, DC prices and daily shapes, with NPV, IRR, break-even capex and the
+   break-even average daily spread (sensitivity.break_even_volatility times the
+   year's own mean spread).
+
+Writes results/level_npv_2025.png and results/years.csv.
 """
 
 import numpy as np
@@ -30,14 +36,17 @@ from scipy.interpolate import RegularGridInterpolator
 
 from battery_lp import RESULTS
 from data import GB_TZ, fetch_dc_prices
-from finance import NPV_PATHS, load_assumptions, npv_distribution, plot_npv_histogram
-from forecast import TEST_YEAR, TRAIN_YEAR, local_dates
+from finance import (NPV_PATHS, FinanceAssumptions, evaluate, load_assumptions, npv_distribution,
+                     plot_npv_histogram)
+from forecast import TEST_YEAR, TRAIN_YEAR, local_dates, year
 from price_summary import daily_spread
-from sensitivity import STRATEGIES, Scenario, _revenue, price_history
+from sensitivity import (STRATEGIES, Scenario, _revenue, _trading, break_even_capex, break_even_volatility,
+                         price_history)
 
 LEVEL_WINDOW_DAYS = 365      # days in one historical "year" of prices
 LEVEL_GRID_POINTS = 3        # LP re-runs per level axis; revenue is close to linear in the levels
 CASES = {"arbitrage only": 0.0, "arbitrage + DC": 1.0}   # reserve_factor at L_dc = 1
+YEARS = (2024, 2025)         # traded years compared; each forecast is fitted on the year before
 
 
 def daily_dc_price(reserve: pd.DataFrame, tz: str = GB_TZ) -> pd.Series:
@@ -89,9 +98,46 @@ def revenue_at_levels(levels: pd.DataFrame, strategy: str, reserve_factor: float
     return surface(levels[["spread", "dc"]].to_numpy())
 
 
+def year_table(a: FinanceAssumptions, years: tuple[int, ...] = YEARS) -> pd.DataFrame:
+    """
+    One row per year, case and strategy: net revenue, NPV, IRR, payback, break-even
+    capex (GBP/kW) and break-even average daily spread (GBP/MWh; NaN if NPV does not
+    change sign inside sensitivity.VOLATILITY_SEARCH).
+    """
+    rows = []
+    for y in years:
+        spread = daily_spread(year(price_history(y), y)).mean()
+        for case, factor in CASES.items():
+            for strategy in STRATEGIES:
+                s = Scenario(strategy=strategy, reserve_factor=factor, year=y)
+                trading = _trading(s)
+                r = evaluate(a, trading)
+                rows.append({"year": y, "case": case, "strategy": strategy, "average_daily_spread": spread,
+                             "arbitrage_revenue": trading.arbitrage_revenue,
+                             "reserve_revenue": trading.reserve_revenue, "net_revenue": trading.net_revenue,
+                             "npv": r["npv"], "irr": r["irr"], "payback_years": r["payback_years"],
+                             "break_even_capex": break_even_capex(a, s),
+                             "break_even_spread": break_even_volatility(a, s) * spread})
+    return pd.DataFrame(rows)
+
+
 def main() -> None:
-    """P(NPV > 0) under price-level risk for arbitrage only and stacked, both strategies."""
+    """Year comparison, then P(NPV > 0) under price-level risk; print and save."""
     a = load_assumptions()
+    table = year_table(a)
+    print("\nGB, each year traded on its own prices (forecast fitted on the year before)")
+    print(f"  {'year':<5} {'case':<16} {'strategy':<18} {'spread':>7} {'net revenue':>12} {'NPV':>12} "
+          f"{'IRR':>6} {'payback':>8} {'BE capex':>9} {'BE spread':>10}")
+    for _, r in table.iterrows():
+        payback = "never" if np.isnan(r["payback_years"]) else f"{r['payback_years']:.1f}y"
+        print(f"  {r['year']:<5} {r['case']:<16} {r['strategy']:<18} {r['average_daily_spread']:>7.1f} "
+              f"{r['net_revenue']:>12,.0f} {r['npv']:>12,.0f} {r['irr']:>6.1%} {payback:>8} "
+              f"{r['break_even_capex']:>9.0f} {r['break_even_spread']:>10.1f}")
+    print("  (spread and BE spread: average daily max - min, GBP/MWh; BE capex: GBP/kW at NPV = 0)")
+    csv = RESULTS / "years.csv"
+    table.to_csv(csv, index=False, float_format="%.2f")
+    print(f"Results saved to {csv}")
+
     levels = level_history()
     print(f"\nPrice levels in {len(levels)} windows of {LEVEL_WINDOW_DAYS} days, "
           f"{TRAIN_YEAR} to {TEST_YEAR}, relative to {TEST_YEAR}:")

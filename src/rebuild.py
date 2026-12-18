@@ -20,13 +20,14 @@ STEPS = (                                  # script and its arguments, in run or
     ("battery_lp.py",),                    # built-in sample day
     ("battery_lp.py", "--sample-days"),    # five chosen 2025 days
     ("backtest.py",),                      # every 2025 day, LP against the baseline
+    ("backtest.py", "2024"),               # the same for 2024
     ("forecast.py",),                      # forecast errors
     ("uncertainty.py",),                   # forecast-then-optimise and Monte Carlo
     ("finance.py",),                       # NPV, IRR, payback, LCOS, P(NPV > 0)
     ("sensitivity.py",),                   # tornado and break-evens
     ("markets.py",),                       # GB against Spain
     ("stacking.py",),                      # arbitrage plus Dynamic Containment
-    ("robustness.py",),                    # NPV at 2024 to 2025 price levels
+    ("robustness.py",),                    # 2024 against 2025, NPV at 2024 to 2025 price levels
     ("price_summary.py",),                 # price statistics (printed only)
 )
 
